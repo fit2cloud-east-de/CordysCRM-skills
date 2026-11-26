@@ -1,7 +1,7 @@
 ---
 name: cordys-crm-f2c
 description: |
-  操作已配置的 Cordys CRM 实例时使用：将用户关于线索、客户、商机、报价单、合同、订单、回款、发票、审批、跟进、公海/私海、价格目录及 L2C 分析的自然语言请求映射为标准 CLI，并按 CRM 角色限制数据范围。
+  操作已配置的 Cordys CRM 实例时使用：将用户关于线索、客户、商机、报价单、合同、订单、回款、发票、审批、跟进、公海/私海、价格目录、自定义表单（如合作协议、合作伙伴）及 L2C 分析的自然语言请求映射为标准 CLI，并按 CRM 角色限制数据范围。
   Use when 用户明确要求查询、统计、创建、修改、转化、跟进或审批 Cordys CRM 数据，或提到线索池/公海/私海、回款/开票、商机漏斗、Customer 360、查重等 CRM 业务词；仅出现“CRM”“今天做什么”“周报”等泛化词且未指向 Cordys CRM 时不要触发。
 license: MIT
 metadata:
@@ -33,6 +33,7 @@ metadata:
 | 价格目录 / SKU | `core/price-catalog.md` |
 | 创建、更新、批量、转化、公海写操作 | `core/write-engine.md`（查重模板 `sop/duplicate-check.md`，推断 `sop/inference-rules.md`） |
 | 订单创建 / 拆单 / 完整导出 | `sop/order-operations.md` |
+| 自定义表单（合作协议、合作伙伴等管理员自建表）的查、建、改 | `core/custom-form.md`（字段现查，无本地 forms） |
 | 报价关联（`crm quote-context` 输出契约、报价单同一张确认表、为报价新建商机） | `sop/quote-linking.md` |
 | 跟进记录与跟进计划 | `sop/visit-flow.md` |
 | 角色识别与身份缓存 | `core/role-engine.md` + `profiles/{role}.md` |
@@ -58,6 +59,7 @@ metadata:
   ├─ 价格 / SKU → core/price-catalog.md
   ├─ 审批 → core/approval.md
   ├─ 订单创建 / 拆单 / 完整导出 → sop/order-operations.md
+  ├─ 自定义表单（标准模块里没有的业务表，如合作协议 / 合作伙伴 / 预付款记录）→ core/custom-form.md（先 crm custom forms 确认表名）
   ├─ 报价单（报价上下文、创建报价单并一并新建联系人/工商抬头、为报价新建商机）→ sop/quote-linking.md
   ├─ 其他创建 / 更新 / 批量 / 转化 / 公海写操作 → core/write-engine.md
   ├─ 拜访 / 跟进 / 计划 → sop/visit-flow.md
@@ -90,6 +92,7 @@ metadata:
 | 格式化输出 | `core/output-engine.md` | 每次 API 返回数据后 |
 | 扫描预警 | `core/risk-engine.md` | 展示列表/详情后 |
 | 写入 | `core/write-engine.md` + `sop/inference-rules.md` + `references/forms/{module}.md` | 创建/更新/批量/转化/公海写操作；先 `sync-if-needed`，同步失败沿用本地旧快照不中断 |
+| 自定义表单 | `core/custom-form.md` | 查、建、改自定义表单数据；字段每次 `crm custom fields` 现查，不读 `references/forms`、不走 sync |
 | 订单 | `sop/order-operations.md` | 创建/拆单读「创建订单 / 自动拆单」；完整明细/导出读「完整订单导出」 |
 | 报价单 | `sop/quote-linking.md`（写入时另读 `core/write-engine.md`、`references/forms/quotation.md`） | 取报价上下文、创建报价单（含 `to_resolve` 一并新建关联记录）、为报价新建商机 |
 | 跟进 | `sop/visit-flow.md` | 新增或更新跟进记录/计划；所有 JSON 必带父 `module` |
@@ -143,7 +146,7 @@ metadata:
 
 - 返回「未设置 CORDYS_CRM_DOMAIN/ACCESS_KEY/SECRET_KEY」→ 提示在 `.env` 配置，不得绕过。
 - 成功判定以响应 `code: 100200` 为准；`verifiedAfterTransportError:true`、`verifiedAfterFailure:true`、`noOp:true` 同为成功终态，**不得重发**。
-- **写入状态未知绝不自动重试**：非零退出、超时、空输出，或 `writeState:"unknown", retryAllowed:false`，都不能解释成"未写入"；立即停止，只做只读查证并交给用户决定。订单批次 `partial` 时保存 `createdOrders`，禁止重跑整条 `crm create order`。
+- **写入状态未知绝不自动重试**：非零退出、超时、空输出，或 `writeState:"unknown", retryAllowed:false`，都不能解释成"未写入"；立即停止，只做只读查证并交给用户决定。例外：输出 body 明确是业务拒绝（如 `code:100403` 无权限、参数校验失败）即确定未写入，直接告知原因，不查证、不重试。订单批次 `partial` 时保存 `createdOrders`，禁止重跑整条 `crm create order`。
 - 转化返回 `partialSuccess:true` / `retryTransform:false` → 基础转化已成功，禁止重跑 transform，按提示补字段。
 - 查重（check）因鉴权、网络、脚本崩溃失败 → 中止并报错，不得视为通过继续创建。
 - 带 `attachments` 的写入只有 `attachmentState:"confirmed"` 才能报告附件已上传。

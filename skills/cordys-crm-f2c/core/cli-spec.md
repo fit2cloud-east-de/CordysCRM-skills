@@ -17,6 +17,7 @@
 | 视图（viewId）选择 | `core/query-views.md` |
 | 全局模糊搜索（未指定模块） | `core/query-global-search.md` |
 | 审批 | `core/approval.md` |
+| 自定义表单（合作协议等管理员自建表） | `core/custom-form.md` |
 | 价格目录 / SKU | `core/price-catalog.md` |
 | 统计 / 汇总 / 排名 / 趋势 / 分布 | `core/funnel-engine.md` + 本文件 §2「page 与 page-summary」 |
 | L2C 链路 / Customer 360 | `core/linkage-engine.md` |
@@ -38,6 +39,7 @@
 | 报价关联上下文（客户、商机、联系人、工商抬头、线索一次返回） | `cordys.sh crm quote-context` | `sop/quote-linking.md` §1 |
 | 用户、组织、成员 | `cordys.sh crm whoami/org/members` | `query-members-org.md` |
 | 审批 | `cordys.sh crm approval` | `approval.md` |
+| 自定义表单查、建、改 | `cordys.sh crm custom forms/fields/page/get/create/update` | `custom-form.md` |
 | 受限 raw | `cordys.sh raw` | 仅同域已知端点；见下方注 |
 | 创建、更新、批量更新、附件 | `cordys.sh crm create/update/batch-update/upload` | `write-engine.md` |
 | 查重、转化、公海写操作、字段同步 | `cordys_ext.sh check/transform/pool/sync` | `write-engine.md`、`sop/duplicate-check.md` |
@@ -134,9 +136,9 @@
 
 | 用户说 | 模块 | 常用命令 | 强制规则 |
 |--------|------|---------|------------|
-| 线索、潜客 | `lead` | page, get, search, follow, create, update | 按人名查/分配/改负责人见 `query-members-org.md` |
-| 客户、公司、厂商 | `account` | page, get, search, follow, contact, create, update | 同上 |
-| 商机、机会 | `opportunity` | page, get, search, follow, create, update | 业绩/财务消歧见 §2 |
+| 线索、潜客 | `lead` | page, get, search, follow, create, update, transfer | 按人名查/分配/改负责人见 `query-members-org.md` |
+| 客户、公司、厂商 | `account` | page, get, search, follow, contact, create, update, transfer | 同上 |
+| 商机、机会 | `opportunity` | page, get, search, follow, create, update, transfer | 业绩/财务消歧见 §2 |
 | 合同 | `contract` | page, get, form, create, update, batch-update | 消歧见 §2；无全局搜索端点，关键词用 `crm page contract '{"keyword":"…"}'` |
 | 回款、回款计划 | `contract/payment-plan` | page, get, form, create, update | 消歧见 §2 |
 | 回款记录 | `contract/payment-record` | page, get, form, create, update | 实际回款统计固定用 `recordEndTime` |

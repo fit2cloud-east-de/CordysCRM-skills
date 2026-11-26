@@ -19,7 +19,7 @@ def transform_lead(domain, access_key, secret_key, params=""):
         domain: CRM 域名，如 https://www.cordys.cn
         access_key: 用户的 X-Access-Key
         secret_key: 用户的 X-Secret-Key
-        params: JSON 字符串，如 {"clueId":"xxx","oppName":"商机名","contactName":"李老师","phone":"13800138000","金额":50000,"结束日期":"2026-08-30","签约类型":"飞致云直签","最终用户工商全称":"xxx公司","报备号/代签方名称":"无"}
+        params: JSON 字符串，如 {"clueId":"xxx","oppName":"商机名","phone":"13800138000","金额":50000,"结束日期":"2026-08-30","签约类型":"飞致云直签","最终用户工商全称":"xxx公司","报备号/代签方名称":"无"}
 
     Returns:
         JSON 字符串，包含 code、data 或 error
@@ -116,77 +116,96 @@ def transform_lead(domain, access_key, secret_key, params=""):
         }
         if detail is not None:
             error["detail"] = detail
+        if warnings:
+            error["warnings"] = warnings
+        if notes:
+            error["notes"] = notes
         return json.dumps(error, ensure_ascii=False)
 
-    # 2. 补充联系人字段（电话、电子邮件）
+    warnings = []
+    notes = []
+
+    def get_record(module_path, record_id):
+        if not record_id:
+            return None
+        resp = api("GET", f"/{module_path}/get/{record_id}")
+        data = resp.get("data") if resp.get("code") == 100200 else None
+        return data if isinstance(data, dict) and str(data.get("id") or "") == str(record_id) else None
+
+    # 定位转化产物：优先用转化返回的新商机 ID 读回客户/联系人 ID；没有商机时按手机号
+    # 精确匹配联系人（手机号在实例内唯一）。不再按联系人姓名匹配——后端沿用线索上的
+    # 联系人姓名，调用方传入的 contactName 不同时会匹配失败，后续补全被静默跳过。
+    data = result.get("data")
+    new_opp_id = str(data.get("id") or "") if isinstance(data, dict) else str(data or "")
+    opp_record = get_record("opportunity", new_opp_id) if opp_name and new_opp_id else None
+    contact = get_record("account/contact", (opp_record or {}).get("contactId"))
+    if contact is None and p.get("phone"):
+        cr = api("POST", "/global/search/contact", {"keyword": p["phone"], "pageSize": 10, "current": 1})
+        hits = [c for c in (cr.get("data") or {}).get("list", []) if str(c.get("phone") or "") == str(p["phone"])]
+        if len(hits) == 1:
+            # /update 是全量覆盖，必须用详情（含 moduleFields）合并；读不到就不补。
+            contact = get_record("account/contact", hits[0].get("id"))
+
+    # 2. 联系人：补电话、电子邮件。姓名沿用线索上的联系人，转化时不改；
+    # /update 是全量覆盖，必须读回合并。
     contact_extra_names = ("电话", "电子邮件")
     contact_extra = {name: p.get(name) for name in contact_extra_names if p.get(name)}
-
-    if contact_extra and p.get("contactName"):
-        form_resp = api("GET", "/module/form/config/contact")
+    want_name = str(p.get("contactName") or "").strip()
+    if want_name and contact and contact.get("name") != want_name:
+        notes.append(
+            f"联系人沿用线索上的姓名「{contact.get('name')}」，未使用传入的「{want_name}」；"
+            "转化不改联系人姓名"
+        )
+    if contact_extra and contact is None:
+        warnings.append("未定位到转化生成的联系人，电话/电子邮件未补全")
+    elif contact_extra:
+        extra_fields = {}
+        form_resp = api("GET", "/account/contact/module/form")
         if form_resp.get("code") == 100200:
-            field_name_to_id = {}
-            for f in form_resp["data"]["fields"]:
-                if f["name"] in contact_extra:
-                    field_name_to_id[f["name"]] = f["id"]
-
-            extra_fields = [{"fieldId": field_name_to_id[name], "fieldValue": val}
-                           for name, val in contact_extra.items() if name in field_name_to_id]
-
-            if extra_fields:
-                keyword = p.get("phone") or p.get("contactName")
-                resp = api("POST", "/global/search/contact", {"keyword": keyword, "pageSize": 5, "current": 1})
-                for c in resp.get("data", {}).get("list", []):
-                    if c.get("name") == p["contactName"]:
-                        api("POST", "/account/contact/update", {
-                            "id": c["id"],
-                            "customerId": c.get("customerId", ""),
-                            "moduleFields": extra_fields
-                        })
-                        break
+            name_to_id = {f["name"]: f["id"] for f in form_resp["data"]["fields"] if f.get("name") in contact_extra}
+            extra_fields = {name_to_id[k]: v for k, v in contact_extra.items() if k in name_to_id}
+            missing = sorted(set(contact_extra) - set(name_to_id))
+            if missing:
+                warnings.append(f"联系人表单没有字段：{'、'.join(missing)}，未写入")
+        else:
+            warnings.append("读取联系人表单失败，电话/电子邮件未写入")
+        if extra_fields:
+            merged = {m["fieldId"]: m.get("fieldValue") for m in contact.get("moduleFields") or [] if m.get("fieldId")}
+            merged.update(extra_fields)
+            body = {k: contact.get(k) for k in ("id", "customerId", "owner", "name", "phone") if k in contact}
+            body["moduleFields"] = [{"fieldId": k, "fieldValue": v} for k, v in merged.items()]
+            upd = api("POST", "/account/contact/update", body)
+            if upd.get("code") != 100200:
+                warnings.append(f"联系人补全失败：{upd.get('message') or upd}")
 
     # 2.5 补全客户"类型"字段
     customer_type = p.get("类型", "最终客户")
     type_map = {"最终客户": "Customer", "合作伙伴": "Partner"}
     type_val = type_map.get(customer_type, customer_type)
 
-    # 通过联系人手机号找到关联客户
-    cust_id = ""
-    cust_name = ""
-    cust_owner = ""
-    if p.get("phone"):
-        cr = api("POST", "/global/search/contact", {"keyword": p["phone"], "pageSize": 5, "current": 1})
-        for c in cr.get("data", {}).get("list", []):
-            if c.get("name") == p.get("contactName"):
-                cust_id = c.get("customerId", "")
-                cust_name = c.get("customerName", "")
-                cust_owner = c.get("owner", "")
-                break
-
-    if cust_id:
-        # 获取已有 moduleFields
-        cust_page = api("POST", "/account/page", {"current": 1, "pageSize": 1, "keyword": cust_name, "viewId": "ALL"})
-        cust_fields = {}
-        for cp in cust_page.get("data", {}).get("list", []):
-            if cp.get("id") == cust_id:
-                for mf in cp.get("moduleFields", []):
-                    cust_fields[mf["fieldId"]] = mf["fieldValue"]
-                break
+    cust_id = (opp_record or {}).get("customerId") or (contact or {}).get("customerId") or ""
+    customer = get_record("account", cust_id)
+    if customer is None:
+        warnings.append("未定位到转化生成的客户，客户「类型」未补全")
+    else:
+        cust_fields = {mf["fieldId"]: mf.get("fieldValue") for mf in customer.get("moduleFields") or [] if mf.get("fieldId")}
         cust_fields["1751888184000007"] = type_val
-        api("POST", "/account/update", {
+        upd = api("POST", "/account/update", {
             "type": "CUSTOMER",
             "id": cust_id,
             "customerId": "",
-            "name": cust_name,
-            "owner": cust_owner,
+            "name": customer.get("name", ""),
+            "owner": customer.get("owner", ""),
             "moduleFields": [{"fieldId": k, "fieldValue": v} for k, v in cust_fields.items()]
         })
+        if upd.get("code") != 100200:
+            warnings.append(f"客户「类型」补全失败：{upd.get('message') or upd}")
 
     # 3. 补全商机字段（如果有 oppName 且有额外字段）
     if opp_name and opp_extra:
         # 等待商机创建完成后搜索
-        opp_item = None
-        for attempt in range(3):
+        opp_item = opp_record
+        for attempt in range(0 if opp_item else 3):
             time.sleep(2)
             resp = api("POST", "/global/search/opportunity", {"keyword": opp_name, "pageSize": 5, "current": 1})
             for item in resp.get("data", {}).get("list", []):
@@ -202,7 +221,7 @@ def transform_lead(domain, access_key, secret_key, params=""):
             )
 
         # 获取当前商机完整 moduleFields（避免更新时清空已有字段）
-        page_resp = api("POST", "/opportunity/page", {
+        page_resp = {"code": 100200, "data": {"list": [opp_record]}} if opp_record else api("POST", "/opportunity/page", {
             "current": 1, "pageSize": 1, "keyword": opp_name, "viewId": "ALL"
         })
         if page_resp.get("code") != 100200:
@@ -274,6 +293,19 @@ def transform_lead(domain, access_key, secret_key, params=""):
                 {"unmatchedFields": unmatched_keys},
             )
 
+        # 网页新建商机会带上表单默认值（如「币种」），转化接口不会；
+        # 对调用方未传且当前为空的普通字段补默认值，避免必填项留空。
+        for f in fields:
+            fid = f.get("id")
+            default = f.get("defaultValue")
+            if (not fid or f.get("businessKey") or f.get("resourceFieldId")
+                    or f.get("type") in ("DIVIDER", "FORMULA")
+                    or default in (None, "", []) or isinstance(default, dict)):
+                continue
+            if fid in new_values or existing_fields.get(fid) not in (None, "", []):
+                continue
+            new_values[fid] = default
+
         # 合并：已有字段 + 新值覆盖
         existing_fields.update(new_values)
         module_fields = [{"fieldId": k, "fieldValue": v} for k, v in existing_fields.items()]
@@ -305,7 +337,8 @@ def transform_lead(domain, access_key, secret_key, params=""):
         val = opp_extra.get("金额", "")
         if val:
             try:
-                update_body["amount"] = int(float(val))
+                # 金额可能带小数（如以万元计的 9.12），不能 int() 截断。
+                update_body["amount"] = float(val)
             except (ValueError, TypeError):
                 return opportunity_completion_error("线索已转化，但商机金额不是有效数字")
 
@@ -313,4 +346,8 @@ def transform_lead(domain, access_key, secret_key, params=""):
         if update_result.get("code") != 100200:
             return opportunity_completion_error("线索已转化，但补全商机字段失败", update_result)
 
+    if warnings:
+        result["warnings"] = warnings
+    if notes:
+        result["notes"] = notes
     return json.dumps(result, ensure_ascii=False)

@@ -390,7 +390,7 @@ cmd_form() {
     lead|clue) form_path="/lead/module/form" ;;
     account) form_path="/account/module/form" ;;
     opportunity) form_path="/opportunity/module/form" ;;
-    contact) form_path="/module/form/config/contact" ;;
+    contact) form_path="/account/contact/module/form" ;;
     follow) form_path="/follow/record/module/form" ;;
     follow-plan) form_path="/follow/plan/module/form" ;;
     contract) form_path="/contract/module/form" ;;
@@ -452,7 +452,7 @@ json.dump(body, sys.stdout, ensure_ascii=False)'
   # 获取表单配置
   local form_path
   case "$module" in
-    contact) form_path="/module/form/config/contact" ;;
+    contact) form_path="/account/contact/module/form" ;;
     *)       form_path="/${module}/module/form" ;;
   esac
   local form_config
@@ -985,7 +985,7 @@ cordys-ext — Cordys CRM 扩展 CLI
 
 示例:
   cordys-ext check '{"客户名":"东北证券","手机":"13800138000"}'
-  cordys-ext transform '{"clueId":"370025374014730240","oppName":"华星-MK-2026-订阅新购","contactName":"王总","phone":"13812345678","金额":500000,"结束日期":"2026-09-30","签约类型":"飞致云直签","类型":"最终客户"}'
+  cordys-ext transform '{"clueId":"370025374014730240","oppName":"华星-MK-2026-订阅新购","phone":"13812345678","金额":500000,"结束日期":"2026-09-30","签约类型":"飞致云直签","类型":"最终客户"}'
   cordys.sh raw GET /pool/lead/options          → 查可用线索池，拿 poolId（读操作走 cordys.sh）
   cordys-ext pool pick lead <线索ID> <poolId>     → 领取线索到自己名下
   cordys-ext pool assign account <客户ID> <用户ID> → 把客户分配给指定成员

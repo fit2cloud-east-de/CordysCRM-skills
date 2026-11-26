@@ -26,6 +26,7 @@ crm members --name <姓名>
 - `crm page member`、`crm search user`、`crm fuzzy user`、`crm page org`、`raw .../member/*` 均不存在；遇到空结果用 `crm members --name` 重试。
 - 真·查无此人的信号：`--name` 返回 `{"list":[],"total":0}` 且 code 100200。公司里有此人（含停用账号）就一定会被命中。
 - `code=100200` 是成功终态：直接解析 stdout，不得重跑同一请求，不得写 `/tmp`、合并 stderr、正则抠 JSON 或另起 Python 二次解析。无 JSON/非 100200 时只按原始错误报错，不得伪装成空名单。
+- 批量改线索/客户/商机负责人用 `crm transfer`（见 `core/write-engine.md` §4.3），它会再校验一次 owner 是在职成员 userId。
 - `owner` ≠ `follower`：`owner` 是负责人（记录归属），`follower` 是跟进人。"我的线索/客户/商机"按 `owner`（或 `viewId:SELF`）；`follower` 用于写跟进记录的场景。
 
 ## 2. 在职过滤（status）按场景决定，默认不加

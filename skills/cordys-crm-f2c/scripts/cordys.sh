@@ -616,6 +616,10 @@ PY
 # 可能已写入成功（body 里 code=100200）。这里用 curl -w 抓 http_code，非 2xx
 # 时不直接判失败，而是把 response body 交给上层解析——只要 body 含 code=100200
 # 即为成功。避免因盲目重试建出重复数据。
+# api_write 的“后端明确拒绝”退出码（HTTP 4xx + 非成功业务码，记录肯定未写入）。
+# 与 sop/payload_io.py 的 WRITE_REJECTED_STATUS 保持一致；curl 自身不会用到 120。
+WRITE_REJECTED_STATUS=120
+
 api_write() {
   local method="$1" url="$2"
   shift 2
@@ -639,14 +643,26 @@ api_write() {
   if [[ -n "$body" ]]; then
     printf '%s\n' "$body"
     # HTTP/传输状态异常但业务响应明确成功，按成功终态返回；这是 Cordys
-    # "假失败真成功"的可判定分支。JSON 无法解析或 code 非成功时继续交给
+    # "假失败真成功"的可判定分支。HTTP 4xx 且带明确非成功业务码（如 100403
+    # 无权限）是后端拒绝、肯定未写入，返回 WRITE_REJECTED_STATUS，调用方据此
+    # 直接判失败、不做读回核验。其余 JSON 无法解析或 code 非成功时继续交给
     # update 的单次读回核验，create/batch 则保留非零状态并禁止盲重试。
-    if printf '%s' "$body" | "${PYTHON_CMD[@]}" -c \
+    local body_verdict=0
+    printf '%s' "$body" | "${PYTHON_CMD[@]}" -c \
       'import json,sys
 try: value=json.load(sys.stdin)
 except Exception: raise SystemExit(1)
-raise SystemExit(0 if isinstance(value,dict) and str(value.get("code"))=="100200" else 1)'; then
+if not isinstance(value,dict): raise SystemExit(1)
+code=str(value.get("code") if value.get("code") is not None else "")
+if code=="100200": raise SystemExit(0)
+http=sys.argv[1]
+raise SystemExit(2 if code and http.isdigit() and 400<=int(http)<500 else 1)' "$http_code" ||
+      body_verdict=$?
+    if (( body_verdict == 0 )); then
       return 0
+    fi
+    if (( curl_status == 0 && body_verdict == 2 )); then
+      return "$WRITE_REJECTED_STATUS"
     fi
     if (( curl_status != 0 )) || [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
       failure_status="$curl_status"
@@ -1023,7 +1039,7 @@ form_guard_enabled() {
 
 module_form_path() {
   case "${1:-}" in
-    contact|account/contact) printf '%s' '/module/form/config/contact' ;;
+    contact|account/contact) printf '%s' '/account/contact/module/form' ;;
     *) printf '/%s/module/form' "$(crm_api_module "${1:-}")" ;;
   esac
 }
@@ -1200,6 +1216,7 @@ crm_add() {
     api_write POST "${crm_base}/${api_module}/add" \
       --data-binary "@${body_file}" || status=$?
     cleanup_temp_file "$body_file"
+    (( status == WRITE_REJECTED_STATUS )) && status=1
     return "$status"
   fi
 
@@ -1321,6 +1338,18 @@ print((d or {}).get("id","") if isinstance(d,dict) else "")')
     return 0
   fi
 
+  # 后端明确拒绝（如 100403 无权限）：记录肯定未改，直接按失败返回，不做读回核验。
+  if (( write_status == WRITE_REJECTED_STATUS )); then
+    cleanup_temp_file "$caller_file"
+    if [[ -n "$plan_file" ]]; then
+      attachment_finalize "$api_module" "$plan_file" "$write_status" "$write_output" || true
+      cleanup_temp_file "$plan_file"
+    else
+      printf '%s\n' "$write_output"
+    fi
+    return 1
+  fi
+
   # 写请求只发上面一次。传输层或 HTTP 状态异常时，仅 GET 一次当前详情，
   # 对调用方明确修改的字段做读回核验，绝不自动重发 POST。
   verify_file=$(api GET "${crm_base}/${api_module}/get/${id}" |
@@ -1355,10 +1384,41 @@ print((d or {}).get("id","") if isinstance(d,dict) else "")')
 
 # 批量更新（按字段批量修改多条记录的同一字段值）
 # 用法: crm_batch_update <模块> '{"ids":["id1","id2"],"fieldId":"字段key","fieldValue":"新值"}'
+# 批量转移负责人（实现见 scripts/sop/owner_transfer.py）：
+# 用法: crm transfer <lead|account|opportunity> '{"ids":["id1"],"owner":"<userId|姓名>"}'
+# owner 先解析为在职成员 userId（成员行 id 会被纠正或拒绝），再调 /{模块}/batch/transfer。
+crm_transfer() {
+  local module="${1:-}" payload="${2:-}"
+  case "${payload}" in
+    -|@-) payload=$(cat) ;;
+  esac
+  # 只判空；JSON 由 owner_transfer.py 解析（与 cordys.py 一致，容许 BOM 和前导空白）。
+  [[ -n "${payload//[[:space:]]/}" ]] || die "transfer 需要 JSON body（须包含 ids, owner）"
+  check_keys
+  [[ -f "${SOP_DIR}/owner_transfer.py" ]] || die "当前技能副本缺少 owner_transfer.py"
+  printf '%s' "$payload" | "${PYTHON_CMD[@]}" "${SOP_DIR}/owner_transfer.py" "$module"
+}
+
+# 自定义表单数据的查、建、改（实现见 scripts/sop/custom_form.py）：
+# 每条命令现查表单列表和字段，不读本地 forms、不缓存；字段用中文标签。
+crm_custom() {
+  check_keys
+  [[ -f "${SOP_DIR}/custom_form.py" ]] || die "当前技能副本缺少 custom_form.py"
+  "${PYTHON_CMD[@]}" "${SOP_DIR}/custom_form.py" "$@"
+}
+
 crm_batch_update() {
   local module="${1:-}" payload="${2:-}"
   validate_batch_update_module "${module}"
   [[ -n "${payload}" && "${payload}" == \{* ]] || die "batch-update 需要 JSON body（须包含 ids, fieldId, fieldValue）"
+  # 负责人不是普通字段：/batch/update 报 Field does not exist，改走批量转移接口。
+  if printf '%s' "$payload" | "${PYTHON_CMD[@]}" -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: raise SystemExit(1)
+raise SystemExit(0 if isinstance(d,dict) and d.get("fieldId")=="owner" else 1)'; then
+    crm_transfer "$module" "$payload"
+    return
+  fi
   write_sync_if_needed
   local body_file
   if [[ -f "${SOP_DIR}/payload_io.py" ]]; then
@@ -1373,6 +1433,7 @@ crm_batch_update() {
   api_write POST "${crm_base}/${api_module}/batch/update" \
     --data-binary "@${body_file}" || status=$?
   cleanup_temp_file "$body_file"
+  (( status == WRITE_REJECTED_STATUS )) && status=1
   return "$status"
 }
 
@@ -1423,8 +1484,10 @@ crm_approval_resource() {
   # nounset 下未绑定的 $1 会直接崩，统一取可空的 arg，缺 resourceId/JSON 时清晰报错。
   local arg="${1:-}" bf
   case "${action}" in
-    push)          bf=$(json_body_file "$arg"); api_body_file POST "${crm_base}/approval-resource/push" "$bf" ;;
-    revoke)        bf=$(json_body_file "$arg"); api_body_file POST "${crm_base}/approval-resource/revoke" "$bf" ;;
+    push|revoke)
+      # 后端按 formKey 定位审批流；缺失时返回 100400，本地先拦截并给出可直接修正的提示。
+      [[ "$arg" == *'"formKey"'* ]] || die "resource ${action} 需要 {\"resourceId\":\"…\",\"formKey\":\"contract|quotation|invoice|order\"}"
+      bf=$(json_body_file "$arg"); api_body_file POST "${crm_base}/approval-resource/${action}" "$bf" ;;
     simple-detail) [[ -n "$arg" ]] || die "resource simple-detail 需要 resourceId"; api GET "${crm_base}/approval-resource/simple-detail/${arg}" ;;
     detail)        [[ -n "$arg" ]] || die "resource detail 需要 resourceId"; api GET "${crm_base}/approval-resource/detail/${arg}" ;;
     *) die "未知的审批资源操作: ${action}。支持: push, revoke, simple-detail, detail" ;;
@@ -1885,8 +1948,22 @@ raw_api() {
   fi
   guarded_path="${guarded_path%%\?*}"
   guarded_path="${guarded_path%%\#*}"
+  guarded_path="${guarded_path%%;*}"
+  # 合并重复斜杠、去掉结尾斜杠（与 cordys.py 一致），避免 //x 或 x/ 绕过守卫。
+  local dslash="//" slash="/"
+  while [[ "$guarded_path" == *//* ]]; do guarded_path="${guarded_path//"$dslash"/$slash}"; done
+  while [[ "$guarded_path" == ?*/ ]]; do guarded_path="${guarded_path%/}"; done
   case "$guarded_path" in
     /lead/transform|/lead/transition/account) legacy_transform_disabled ;;
+    /lead/batch/transfer|/account/batch/transfer|/opportunity/batch/transfer|/account/transfer)
+      die "raw 转移负责人已禁用：后端不校验 owner，传成员行 id 会让记录谁都看不到。请改用 cordys.sh crm transfer <lead|account|opportunity> '{\"ids\":[...],\"owner\":\"<userId|姓名>\"}'"
+      ;;
+    /custom-form/data/add|/custom-form/data/update|/custom-form/data/batch/update)
+      die "raw 写自定义表单已禁用：请改用 cordys.sh crm custom create|update <表单名> @-，由 CLI 按实时表单翻译字段、补公式并读回合并（修改接口是全量覆盖）。"
+      ;;
+    /custom-form/data/delete/*|/custom-form/data/batch/delete|/custom-form/add|/custom-form/update|/custom-form/delete/*|/custom-form/enable/*|/custom-form/disable/*|/custom-form/admin/set|/custom-form/role/user/add|/custom-form/role/user/remove|/custom-form/data/import|/custom-form/data/import/pre-check)
+      die "CLI 不支持删除自定义表单数据、导入，也不支持设计表单（建表、改字段、启停、授权）；请在 Cordys 网页上操作。"
+      ;;
     /pool/lead/page|/pool/account/page)
       local pool_module="${guarded_path#/pool/}"
       pool_module="${pool_module%/page}"
@@ -1986,7 +2063,14 @@ CRM 数据操作:
   crm create <模块> <JSON|-> --dry-run    提交前预检：按实时表单补齐并校验，输出问题和最终请求体，不发写请求
   订单创建外层只传 contractId 和可选公共默认字段；CLI 按产品类型+收入类型自动分组，同一业务产品可跨子表合并、名称模板不变、逐单计算公式并分摊调整金额，全部成功后回写合同拆单标记；见 sop/order-operations.md 的“创建订单 / 自动拆单”
   crm update <模块> <JSON|->              更新记录（JSON 须包含 id；- 或 @- 从 UTF-8 stdin 读取）
-  crm batch-update <模块> <JSON>          按字段批量更新（lead/account/opportunity/contact/contract/order）
+  crm batch-update <模块> <JSON>          按字段批量更新（lead/account/opportunity/contact/contract/order）；fieldId=owner 自动改走 transfer
+  crm transfer <lead|account|opportunity> <JSON|->  批量转移负责人：{"ids":[...],"owner":"<userId|姓名>"}，owner 先校验为在职成员
+  crm custom forms                        列出当前账号可见的自定义表单（现查，不缓存）
+  crm custom fields <表单名|ID>           现查表单字段：标签、类型、必填、选项、数据源、只读
+  crm custom page <表单名|ID> [关键词|JSON] [--expand=关联字段]  查询；JSON 可带 keyword/current/pageSize/conditions（field 写中文字段名，含系统字段审批状态）、
+                                          all:true 自动翻页取全、fields 只要这些列、expand 展开关联记录；未取全时 complete:false
+  crm custom get <表单名|ID> <记录ID> [--expand=关联字段]  记录详情（下拉显示中文，关联字段为 {id,name}；--raw 看原始结构）
+  crm custom create|update <表单名|ID> <JSON|-> [--dry-run]  字段用中文标签；update 须含 id，只传要改的字段
   crm upload [--check] <文件> [<文件>...]  上传临时附件，返回 file/size/tempId；--check 只做本地校验不联网
   create/update 的 JSON 可带 "attachments":{"附件字段标签":["文件路径"]}（update 可加 "attachmentMode":"replace"，默认 append）；
   CLI 上传后写入字段并读回 attachmentMap，返回 attachmentState=confirmed|missing|unconfirmed|not_attached|unknown
@@ -2035,9 +2119,10 @@ CRM 数据操作:
   cordys crm approval todo pending '{"resourceType":"CONTRACT"}'
   cordys crm approval todo pending '{"combineSearch":{"conditions":[{"value":1777564800000,"operator":"GT","name":"createTime","type":"DATE_TIME"}]}}'
   cordys crm approval todo count
-  cordys crm approval action approve '{"resourceId":"xxx","remark":"同意"}'
-  cordys crm approval action reject '{"resourceId":"xxx","remark":"驳回原因"}'
-  cordys crm approval resource push '{"resourceId":"xxx"}'
+  cordys crm approval resource detail <resourceId>   先取任务四元组：instanceId=data.id，nodeId=data.currentNodeId，id=本人 APPROVING 任务 taskId
+  cordys crm approval action approve '{"instanceId":"…","nodeId":"…","id":"…","approverId":"<本人userId>","comment":"同意"}'
+  cordys crm approval action reject '{"instanceId":"…","nodeId":"…","id":"…","approverId":"<本人userId>","comment":"驳回原因"}'
+  cordys crm approval resource push '{"resourceId":"xxx","formKey":"contract"}'
   cordys crm approval flow list '{"current":1,"pageSize":30}'
   cordys crm page lead '{"current":1,"pageSize":1,"viewId":"SELF","combineSearch":{"searchMode":"AND","conditions":[]}}'
   cordys crm page-summary opportunity '{"sum":["amount"],"groupBy":["stage"],"topN":20}' '{"viewId":"SELF","combineSearch":{"searchMode":"AND","conditions":[]}}'
@@ -2059,6 +2144,9 @@ CRM 数据操作:
   cordys crm update contact '{"id":"xxx","moduleFields":[{"fieldId":"1751888184000051","fieldValue":"采购总监"}]}'
   cordys crm update lead '{"id":"xxx","name":"张三（已联系）"}'
   cordys crm batch-update lead '{"ids":["id1","id2"],"fieldId":"635449004900383","fieldValue":"admin"}'
+  cordys crm transfer lead '{"ids":["id1","id2"],"owner":"<userId>"}'
+  cordys crm custom page 合作协议 '{"keyword":"善能","conditions":[{"field":"状态","operator":"IN","value":["已启用"]}]}'
+  cordys crm custom update 合作协议 '{"id":"xxx","状态":"已停用"}'
 
 原始 API:
   raw <方法> <路径> [JSON body]
@@ -2102,6 +2190,8 @@ case "$cmd" in
       add|create)        crm_add "$@" ;;
       update)     crm_update "$@" ;;
       batch-update) crm_batch_update "$@" ;;
+      transfer)   crm_transfer "$@" ;;
+      custom)     crm_custom "$@" ;;
       transition|transform) legacy_transform_disabled ;;
       follow)
         kind="${1:-}"; shift || die "follow 需要 plan 或 record"

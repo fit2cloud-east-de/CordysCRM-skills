@@ -469,6 +469,20 @@ cordys.sh crm update lead '{"id":"id2","phone":"13900002222"}'
 > **fieldValue 取选项 value/ID**：SELECT 字段传选项 value（多数与中文一致，如「一般客户」→ `175307914302000003`；见 forms「SELECT 字段可选值」表）。
 > **数量上限**：单次 batch-update 建议不超过 100 条 ID。超过时分批执行，每批 ≤100。
 
+### 4.3 批量改负责人（转移）
+
+负责人不是普通字段，`/batch/update` 会报 `Field does not exist`。线索、客户、商机改负责人用：
+
+```bash
+cordys.sh crm transfer opportunity '{"ids":["id1","id2"],"owner":"<新负责人 userId 或姓名>"}'
+```
+
+- `batch-update` 传 `fieldId:"owner"` 也会自动改走这条命令。
+- **owner 会先校验**：后端不校验 owner，传成员行 `id`（不是 `userId`）也会“转移成功”，记录随后谁都看不到。CLI 先把当前用户的成员行 id 换成 userId，其他值必须是在职成员的 userId 或唯一姓名，否则不发请求；重名时列出候选 userId，让用户选。
+- 确认表列出新负责人姓名、userId 和全部记录；转移后原负责人可能看不到这些记录，确认时要说明。
+- 返回 `success/fail/skip` 条数；`fail>0` 时如实列出，不自动重试。
+- 联系人、合同、订单等其他模块不支持批量转移，用 `crm update` 逐条传 `owner`=userId。
+
 ---
 
 ## 5. 线索转化
@@ -580,18 +594,19 @@ cordys.sh crm page lead '{"keyword":"<线索关键词>","current":1,"pageSize":5
 > ⚠️ **转化必须走 `cordys_ext.sh transform`**。旧 `cordys.sh crm transform/transition` 已禁用，因为裸端点只建客户、联系人和空壳商机，会静默丢弃金额、结束日期及 moduleFields；多步封装会在转化后更新新商机并补齐这些字段。
 
 ```bash
-cordys_ext.sh transform '{"clueId":"<线索ID>","oppName":"<商机名>","contactName":"<联系人姓名>","phone":"<手机>","电话":"<座机>","电子邮件":"<邮箱>","类型":"最终客户","金额":500000,"有效合同额":500000,"结束日期":"2026-09-30","签约类型":"飞致云直签","最终用户工商全称":"xxx公司"}'
+cordys_ext.sh transform '{"clueId":"<线索ID>","oppName":"<商机名>","phone":"<手机>","电话":"<座机>","电子邮件":"<邮箱>","类型":"最终客户","金额":500000,"有效合同额":500000,"结束日期":"2026-09-30","签约类型":"飞致云直签","最终用户工商全称":"xxx公司"}'
 ```
 
 参数说明（**传中文字段名/中文值，`cordys_ext.sh transform` 内部自动转 ID**，不用 fieldId 双层结构）：
 - `clueId`（必填）：线索 ID
 - `oppName`：商机名称，传了就同时创建商机（内部自动设 `oppCreated`），不传则只转客户+联系人
-- `contactName` + `phone`：用于转换后定位联系人补全字段
+- 联系人姓名**沿用线索上的联系人**，转化不改名，不需要传 `contactName`。传了且与线索不同时只返回 `notes` 说明，不会改；用户要改名需另行确认后用 `crm update contact`
+- `phone`：手机号。没有建商机时用它精确定位转化生成的联系人；建了商机时直接按新商机读回客户和联系人
 - `电话`、`电子邮件`：补充到联系人
 - `类型`：客户类型（最终客户/代理商），默认最终客户
 - 商机字段（`金额`、`有效合同额`、`结束日期`、`签约类型`、`最终用户工商全称`、`报备号/代签方名称` 等）：转化后自动补全到新商机，SELECT 传中文、金额传数字、日期传 `YYYY-MM-DD`（脚本固定按 UTC+8 转换，禁止附加 `CST`）；旧参数名 `最终用户全称（工商可查）` 仅作兼容别名
 
-> 转换成功后无需再搜索客户/商机/联系人来验证，`code: 100200` 即为全部完成。直接告知用户结果。
+> 转换成功后无需再搜索客户/商机/联系人来验证，`code: 100200` 即为全部完成。直接告知用户结果。若同时返回 `warnings`，说明转化和商机已完成，但联系人电话/邮箱或客户类型有一项没补上，原样告诉用户，并用 `crm update` 单独补，**禁止再次执行 transform**。
 > 若返回 `partialSuccess:true` / `transformCompleted:true` / `retryTransform:false`，表示基础转化已完成但商机字段未全部补齐。**禁止再次执行 transform**；应按错误中的商机名查询新商机，再用 `cordys.sh crm update opportunity` 补字段。
 
 ---
@@ -715,6 +730,7 @@ cordys_ext.sh pool batch-to-pool lead "id1,id2,id3"
 create/update 及 `cordys_ext.sh transform` 调用 Cordys API 时，遇 **HTTP 500 或超时**，**后端可能已经写入成功**——这是已知行为，曾因盲目重试建出重复数据。
 
 - `cordys.sh crm create/update/batch-update` 与 `cordys_ext.sh transform` 的底层脚本会读取异常 HTTP 响应体；若 body 里 `code=100200`，即使 curl 最终退出非零也按成功终态处理。**空 body / 空输出不等于后端未执行**，只能判为写入状态未知。
+- **明确拒绝不是状态未知**：HTTP 4xx 且 body 带非成功业务码（如 `100403` 无权限、参数校验失败）表示后端已拒绝、记录肯定未写入。`crm create/update/batch-update` 原样输出该 body 并以 1 退出，update 不再做读回核验；订单批次返回 `writeState:"failed"`（已有订单成功时仍为 `partial`）。按上表“权限不足/参数错误”处理：告知用户原因，不要查证、不要重试。
 - `crm update` 的 POST 固定只发送一次。传输/HTTP 状态异常且没有明确成功 body 时，CLI 自动 GET 一次当前详情，仅核对调用方本次明确修改的顶层字段与 `moduleFields`：返回 `code:100200, verifiedAfterTransportError:true, retryAllowed:false` 即已确认成功，直接向用户报告，不得重发。
 - 若返回 `writeState:"unknown", retryAllowed:false`，或旧运行副本表现为非零退出且无输出，立即停止；不得用“重试一次看输出”再次执行写命令。展示原始错误和状态未知说明，交由用户决定后续处理。
 - create 可用 `crm page <模块> '{"keyword":"<刚写的名称>"}'`（或 `crm get`）只读查证；batch-update/transform/公海/跟进按各自业务键与详情只读查证。查证存在时禁止重发；查证仍不确定也不自动重发。**重复 update/batch-update 不能假定无害。**

@@ -21,7 +21,14 @@ import sys
 import uuid
 from pathlib import Path
 
-from payload_io import PayloadTransportError, _load_schema_modules, read_utf8, write_temp_json
+from payload_io import (
+    WRITE_REJECTED_STATUS,
+    PayloadTransportError,
+    _load_schema_modules,
+    is_definitive_rejection,
+    read_utf8,
+    write_temp_json,
+)
 
 
 ALLOWED_EXTENSIONS = {
@@ -246,10 +253,14 @@ def _resolve_field(key: str, candidates: dict[str, dict], module: str) -> tuple[
     )
 
 
-def plan_attachments(caller: dict, module: str, schema_path, operation: str) -> dict | None:
+def plan_attachments(
+    caller: dict, module: str, schema_path, operation: str, candidates: dict[str, dict] | None = None
+) -> dict | None:
     """Pop ``attachments``/``attachmentMode`` and validate them locally.
 
     Mutates ``caller``. Returns ``None`` when the request has no attachments.
+    ``candidates`` (fieldId → field with ``label``) replaces the local schema
+    lookup; custom forms pass their live ATTACHMENT fields here.
     """
     attachments = caller.pop("attachments", None)
     mode = caller.pop("attachmentMode", None)
@@ -267,7 +278,8 @@ def plan_attachments(caller: dict, module: str, schema_path, operation: str) -> 
     if operation == "update" and not record_id:
         raise AttachmentError("invalid_request", "update 带附件时 JSON 必须包含 id")
 
-    candidates = _attachment_fields(module, schema_path)
+    if candidates is None:
+        candidates = _attachment_fields(module, schema_path)
     fields, seen = [], set()
     for key, paths in attachments.items():
         field_id, label = _resolve_field(str(key), candidates, module)
@@ -377,8 +389,8 @@ def finalize_write(
             "code": 0, "writeState": "unknown", "response": (write_text or "")[:2000],
         }
         unknown = not response or not transport_ok or result.get("writeState") == "unknown"
-        if unknown:
-            result["writeState"] = "unknown"
+        # 后端明确拒绝（有可解析的错误响应且传输正常）：记录没写入。
+        result["writeState"] = "unknown" if unknown else "failed"
         result.update({
             "retryAllowed": False,
             "attachmentState": "unknown" if unknown else "not_attached",
@@ -445,7 +457,9 @@ def execute_write(plan: dict, body: dict, transport, api_module: str, action: st
     upload_and_inject(plan, body, transport)
     result = transport.request("POST", f"/{api_module}/{action}", body)
     return finalize_write(
-        plan, result.text, transport, api_module, transport_ok=not result.transport_error
+        plan, result.text, transport, api_module,
+        transport_ok=not result.transport_error
+        or is_definitive_rejection(result.http_status, result.text),
     )
 
 
@@ -525,7 +539,7 @@ def _cli_finalize(args) -> int:
     api_module, plan_path, write_status = args
     plan = _read_json_file(plan_path, "附件计划")
     result, status = finalize_write(
-        plan, read_utf8(), transport_from_env(), api_module, transport_ok=write_status == "0"
+        plan, read_utf8(), transport_from_env(), api_module, transport_ok=write_status in ("0", str(WRITE_REJECTED_STATUS)),
     )
     _emit(result)
     return status

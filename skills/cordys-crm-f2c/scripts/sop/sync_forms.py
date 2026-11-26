@@ -75,7 +75,7 @@ def sync_forms(domain, access_key, secret_key, params=""):
         "lead": "/lead/module/form",
         "account": "/account/module/form",
         "opportunity": "/opportunity/module/form",
-        "contact": "/module/form/config/contact",
+        "contact": "/account/contact/module/form",
         "follow": "/follow/record/module/form",
         "follow-plan": "/follow/plan/module/form",
         "contract": "/contract/module/form",

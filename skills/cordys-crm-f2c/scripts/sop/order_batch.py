@@ -7,6 +7,7 @@ only after every order has a confirmed ``data.id``.  No write is retried.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -21,6 +22,7 @@ from urllib.parse import urlparse
 from payload_io import (
     PayloadTransportError,
     extract_form_config,
+    is_definitive_rejection,
     prepare_order_split_plan,
 )
 
@@ -146,6 +148,10 @@ class UrllibTransport:
             )
         except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
             return ApiResult(text="", transport_error=str(exc))
+        except (http.client.HTTPException, OSError) as exc:
+            # 连接被断开、响应读不完整（RemoteDisconnected / ConnectionResetError / IncompleteRead）：
+            # urllib 不会包成 URLError；请求可能已被后端处理，按传输错误（状态不明）返回。
+            return ApiResult(text="", transport_error=f"{type(exc).__name__}: {exc}")
 
 
 def _parse_response(result: ApiResult) -> dict | None:
@@ -279,7 +285,10 @@ def _order_failure(
 ) -> dict:
     failed = plan["orders"][failed_index]
     remaining = plan["orders"][failed_index + 1 :]
-    unknown = bool(result.transport_error) or not result.text.strip()
+    # HTTP 4xx + 明确业务错误码（如 100403 无权限）是后端拒绝，不是状态不明。
+    unknown = not is_definitive_rejection(result.http_status, result.text) and (
+        bool(result.transport_error) or not result.text.strip()
+    )
     return {
         "code": 0,
         "message": (

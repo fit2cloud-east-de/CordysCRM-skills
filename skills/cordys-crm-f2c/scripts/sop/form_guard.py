@@ -58,6 +58,29 @@ DATA_SOURCE_LABELS = {
     "PAYMENT_PLAN": "回款计划", "CONTRACT_PAYMENT_RECORD": "回款记录", "PRODUCT": "产品", "PRICE": "价格表",
 }
 
+
+
+def is_custom_form_source(data_source_type) -> bool:
+    """自定义表单数据源的 dataSourceType 是目标表单 ID（纯数字），不在上表里。"""
+    return str(data_source_type or "").isdigit()
+
+
+def source_supported(data_source_type) -> bool:
+    return str(data_source_type or "") in DATA_SOURCE_MODULES or is_custom_form_source(data_source_type)
+
+
+def _source_paths(data_source_type) -> tuple[str, str, str] | None:
+    """(记录详情路径前缀, 表单配置路径, 缓存键)；不支持的类型返回 None。"""
+    source = str(data_source_type or "")
+    if is_custom_form_source(source):
+        return "/custom-form/data/get", f"/custom-form/get/{source}", f"custom-form:{source}"
+    module = DATA_SOURCE_MODULES.get(source)
+    if not module:
+        return None
+    form_path = "/account/contact/module/form" if module == "account/contact" else f"/{module}/module/form"
+    return f"/{module}/get", form_path, module
+
+
 SUBTABLE_TYPES = {"SUB_PRODUCT", "SUB_PRICE"}
 # 网页提交时只取单个值的字段（表单内部以数组保存）。
 SINGLE_VALUE_TYPES = {"DATA_SOURCE", "MEMBER", "DEPARTMENT"}
@@ -255,15 +278,18 @@ class ApiResolver:
         return data
 
     def record(self, data_source_type: str, record_id: str, context: str) -> dict:
-        module = DATA_SOURCE_MODULES.get(str(data_source_type or ""))
-        if not module:
+        paths = _source_paths(data_source_type)
+        if not paths:
             raise FormGuardError(f"{context}：CLI 不支持读取数据源类型 {data_source_type}")
+        get_prefix, _, module = paths
         key = (module, record_id)
         if key not in self._records:
             try:
-                data = self._get(f"/{module}/get/{record_id}", f"读取{context}（{record_id}）")
+                data = self._get(f"{get_prefix}/{record_id}", f"读取{context}（{record_id}）")
             except FormGuardError as exc:
-                label = DATA_SOURCE_LABELS.get(str(data_source_type), module)
+                label = DATA_SOURCE_LABELS.get(
+                    str(data_source_type), "自定义表单记录" if is_custom_form_source(data_source_type) else module
+                )
                 raise FormGuardError(
                     f"{context}要传{label}的 ID，{record_id} 在{label}里查不到，未发送写请求"
                 ) from exc
@@ -298,11 +324,11 @@ class ApiResolver:
 
     def form_fields(self, data_source_type: str, context: str) -> dict[str, dict]:
         """数据源模块自身表单的字段（含子表列），按 id 索引。"""
-        module = DATA_SOURCE_MODULES.get(str(data_source_type or ""))
-        if not module:
+        paths = _source_paths(data_source_type)
+        if not paths:
             raise FormGuardError(f"{context}：CLI 不支持读取数据源类型 {data_source_type}")
+        _, path, module = paths
         if module not in self._forms:
-            path = "/module/form/config/contact" if module == "account/contact" else f"/{module}/module/form"
             fields = self._get(path, f"读取{context}的表单配置").get("fields")
             if not isinstance(fields, list):
                 raise FormGuardError(f"读取{context}的表单配置失败：缺少 fields，未发送写请求")
@@ -318,7 +344,9 @@ class ApiResolver:
     def current_user_id(self) -> str:
         if self._user_id is None:
             data = self._get("/personal/center/info", "读取当前用户")
-            user_id = str(data.get("id") or "").strip()
+            # owner / 成员字段存的是账号 userId；data.id 是成员表行 ID，填进去记录会归属错乱、
+            # 网页按数据权限查不到。仅内置 admin 的 userId 为空，此时 id 即用户 ID（role-engine.md §3）。
+            user_id = str(data.get("userId") or data.get("id") or "").strip()
             if not user_id:
                 raise FormGuardError("读取当前用户失败：缺少用户 ID，未发送写请求")
             self._user_id = user_id
@@ -918,7 +946,7 @@ class _FormRules:
             if parent is None or parent.get("type") not in DATA_SOURCE_TYPES:
                 continue
             record_id = _single_id(self.data.get(parent))
-            if not record_id or str(parent.get("dataSourceType") or "") not in DATA_SOURCE_MODULES:
+            if not record_id or not source_supported(parent.get("dataSourceType")):
                 continue
             record = self.resolver.record(parent.get("dataSourceType"), record_id, f"「{_label(parent)}」")
             value = _record_value(record, field_id.split("_ref_", 1)[1], str(field.get("businessKey") or ""))
@@ -974,7 +1002,7 @@ class _FormRules:
                 raise FormGuardError(f"{context}选了价格表，还要在行内传 price_sub（价格行 ID，crm price 的 price_row_id）")
             price_row = self.resolver.price_row(record_id, price_sub, context)
             return price_row.get(business_key) if business_key and business_key in price_row else price_row.get(target)
-        if str(source.get("dataSourceType") or "") not in DATA_SOURCE_MODULES:
+        if not source_supported(source.get("dataSourceType")):
             return None
         return _record_value(self.resolver.record(source.get("dataSourceType"), record_id, context), target, business_key)
 

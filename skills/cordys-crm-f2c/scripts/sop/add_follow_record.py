@@ -113,8 +113,12 @@ def add_follow_record(domain, access_key, secret_key, params=""):
 
     # ── 跟进人 owner：姓名→userId ──
     def resolve_owner(value):
-        # 已是 userId：不调 whoami，避免 /personal/center/info 超时拖垮整单
+        # 数字 ID 直接使用；但当前用户的成员行 id（whoami.data.id）不是 userId，
+        # 原样写入会让跟进人显示为空，这里换成 userId。whoami 失败时按原值写入。
         if value and str(value).isdigit() and len(str(value)) >= 10:
+            me = get_me()
+            if str(value) == str(me.get("id") or "") and me.get("userId"):
+                return str(me["userId"])
             return str(value)
         if not value:
             # whoami 失败则交后端默认当前用户，不阻断写入
@@ -548,6 +552,10 @@ def _update_follow_entry(kind, domain, access_key, secret_key, params=""):
     def resolve_owner(value):
         raw_value = str(value).strip()
         if raw_value.isdigit() and len(raw_value) >= 10:
+            me = get_me()
+            # 当前用户的成员行 id 不是 userId，换成 userId，避免跟进人显示为空。
+            if raw_value == str(me.get("id") or "") and me.get("userId"):
+                return str(me["userId"])
             return raw_value
         me = get_me()
         if raw_value in (str(me.get("userName") or ""), str(me.get("name") or "")):

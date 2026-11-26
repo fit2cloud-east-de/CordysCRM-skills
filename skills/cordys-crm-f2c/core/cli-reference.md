@@ -193,20 +193,26 @@ DYNAMICS 的常量表（TODAY / WEEK / MONTH / LAST_SEVEN …）和"早于 N 天
 | `/approval-action/batch-approve` | POST | 批量同意 |
 | `/approval-action/batch-reject` | POST | 批量驳回 |
 
-**请求体结构：**
+**请求体结构**（后端按审批任务定位，不接受 `resourceId` 直接审批）：
 
 ```json
-// 同意/驳回（单个）
-{"resourceId":"审批资源ID", "remark":"审批意见"}
+// 同意 / 驳回：任务四元组取自 approval resource detail（见 core/approval.md §1.1）
+{"instanceId":"<detail.data.id>", "nodeId":"<detail.data.currentNodeId>", "id":"<本人APPROVING任务taskId>", "approverId":"<本人userId>", "comment":"审批意见"}
 
-// 退回
-{"resourceId":"审批资源ID", "backNodeId":"目标节点ID", "remark":"退回原因"}
+// 退回：四元组 + 退回目标
+{"instanceId":"…", "nodeId":"…", "id":"…", "approverId":"…", "returnToNodeId":"<退回目标>", "comment":"退回原因"}
 
-// 加签
-{"resourceId":"审批资源ID", "signUserIds":["user1","user2"], "remark":"加签说明"}
+// 加签：四元组 + 加签人
+{"instanceId":"…", "nodeId":"…", "id":"…", "approverId":"…", "signApprover":["<userId>"], "comment":"加签说明"}
 
-// 批量
-{"resourceIds":["id1","id2"], "remark":"批量意见"}
+// 撤回自己已处理的审批（仅该任务审批人）
+{"id":"<taskId>"}
+
+// 批量同意 / 批量驳回
+{"ids":["<taskId1>","<taskId2>"], "comment":"批量意见"}
+
+// 提审 / 撤销审批（资源端点）
+{"resourceId":"<记录ID>", "formKey":"contract|quotation|invoice|order"}
 ```
 
 ### 审批资源端点
@@ -312,6 +318,8 @@ DYNAMICS 的常量表（TODAY / WEEK / MONTH / LAST_SEVEN …）和"早于 N 天
 | `/account/contact/batch/update` | POST | `crm batch-update account/contact` | 同上 |
 | `/contract/batch/update` | POST | `crm batch-update contract` | 同上 |
 | `/order/batch/update` | POST | `crm batch-update order` | 同上 |
+| `/lead/batch/transfer`、`/account/batch/transfer`、`/opportunity/batch/transfer` | POST | `crm transfer <模块>`（`batch-update` 传 `fieldId:"owner"` 自动改走；`raw` 禁用） | `ids[]` + `owner`（CLI 先校验为在职成员 userId，见 `core/write-engine.md` §4.3） |
+| `/custom-form/list`、`/custom-form/get/{id}`、`/custom-form/data/{page,get,add,update}` | GET/POST | `crm custom forms/fields/page/get/create/update` | 字段用中文标签，CLI 现查实时表单翻译；关联字段返回 `{id,name}`、`expand` 展开；`all` 取全量、未取全时 `complete:false`；审批状态为系统字段；update 读回合并（接口全量覆盖）；见 `core/custom-form.md` |
 
 > ⚠️ 所有写入操作使用 **POST** 方法，不存在 PUT 端点。不存在批量创建（batch-add）端点；批量编辑仅支持线索、客户、商机、联系人、合同和订单。
 > 联系人的 `get/create/update/batch-update/form/view` 均可把 CLI 模块写成 `contact`；脚本会自动映射到真实的 `/account/contact/*` 路径。`account/contact` 显式写法继续兼容。

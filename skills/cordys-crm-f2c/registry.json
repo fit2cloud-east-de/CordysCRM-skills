@@ -1,6 +1,6 @@
 {
   "name": "cordys-crm-f2c",
-  "description": "操作已配置的 Cordys CRM 实例时使用：把线索、客户、商机、合同、回款、审批、跟进及 L2C 分析请求映射为标准 CLI，并按角色限制范围。仅出现 CRM、周报、今天做什么等泛化词且未指向 Cordys CRM 时不要触发。",
+  "description": "操作已配置的 Cordys CRM 实例时使用：将用户关于线索、客户、商机、报价单、合同、订单、回款、发票、审批、跟进、公海/私海、价格目录、自定义表单（如合作协议、合作伙伴）及 L2C 分析的自然语言请求映射为标准 CLI，并按 CRM 角色限制数据范围。 Use when 用户明确要求查询、统计、创建、修改、转化、跟进或审批 Cordys CRM 数据，或提到线索池/公海/私海、回款/开票、商机漏斗、Customer 360、查重等 CRM 业务词；仅出现“CRM”“今天做什么”“周报”等泛化词且未指向 Cordys CRM 时不要触发。",
   "version": "1.2.12",
   "author": "ziliang-wan, yyykinghh",
   "license": "MIT",

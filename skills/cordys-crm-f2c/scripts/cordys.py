@@ -534,6 +534,8 @@ def crm_approval_action(action: str, payload: str = "") -> str:
 
 def crm_approval_resource(action: str, arg: str = "") -> str:
     """审批资源（提审/撤销/详情）"""
+    if action in ("push", "revoke") and '"formKey"' not in (arg or ""):
+        die(f'resource {action} 需要 {{"resourceId":"…","formKey":"contract|quotation|invoice|order"}}')
     if action == "push":
         return api("POST", f"{CORDYS_CRM_DOMAIN}/approval-resource/push", data=arg)
     elif action == "revoke":
@@ -1039,6 +1041,9 @@ def crm_batch_update(module: str, payload: str = "") -> str:
         die(f"batch-update JSON 解析失败: {exc}")
     if not isinstance(body, dict):
         die("batch-update body 必须是 JSON 对象")
+    if body.get("fieldId") == "owner":
+        # 负责人不是普通字段：/batch/update 报 Field does not exist，改走批量转移。
+        return crm_transfer(module, json.dumps(body, ensure_ascii=False))
     try:
         normalize_date_fields(body, module, FIELD_SCHEMA)
     except PayloadTransportError as exc:
@@ -1049,6 +1054,43 @@ def crm_batch_update(module: str, payload: str = "") -> str:
         f"{CORDYS_CRM_DOMAIN}/{crm_api_module(module)}/batch/update",
         data=json.dumps(body, ensure_ascii=False),
     )
+
+
+def crm_custom(args: list) -> None:
+    """自定义表单数据的查、建、改（见 sop/custom_form.py）：每条命令现查表单和字段，不缓存。"""
+    from order_batch import OrderBatchError, UrllibTransport
+    import custom_form
+
+    try:
+        transport = UrllibTransport(CORDYS_CRM_DOMAIN, CORDYS_ACCESS_KEY, CORDYS_SECRET_KEY)
+    except OrderBatchError as exc:
+        die(str(exc))
+    stdin_text = None
+    if any(a in ("-", "@-") for a in args):
+        try:
+            stdin_text = read_utf8()
+        except PayloadTransportError as exc:
+            die(str(exc))
+    sys.exit(custom_form.main(list(args), transport=transport, stdin_text=stdin_text))
+
+
+def crm_transfer(module: str, payload: str = "") -> str:
+    """批量转移负责人；owner 先校验为在职成员 userId（见 sop/owner_transfer.py）。"""
+    from order_batch import OrderBatchError, UrllibTransport
+    from owner_transfer import TransferError, transfer
+
+    if not payload or not payload.strip().startswith("{"):
+        die("transfer 需要 JSON body（须包含 ids, owner）")
+    try:
+        transport = UrllibTransport(CORDYS_CRM_DOMAIN, CORDYS_ACCESS_KEY, CORDYS_SECRET_KEY)
+        out, status = transfer(transport, module, payload)
+    except (TransferError, OrderBatchError) as exc:
+        print(json.dumps({"code": 0, "error": str(exc), "writeState": "not_sent"}, ensure_ascii=False))
+        sys.exit(1)
+    if status != 0:
+        print(json.dumps(out, ensure_ascii=False))
+        sys.exit(status)
+    return json.dumps(out, ensure_ascii=False)
 
 
 # ── 原始 API 调用 ─────────────────────────────────────────────────────
@@ -1064,7 +1106,29 @@ def raw_api(method: str, path: str, *args) -> str:
             json.loads(body)
         except json.JSONDecodeError as exc:
             die(f"raw JSON 解析失败: {exc}")
+    # 与 cordys.sh 一致：去掉域名、查询串和锚点，合并重复斜杠、去掉结尾斜杠后再判断，避免绕过守卫。
     guarded_path = parse.urlparse(path).path if path.startswith("http") else path
+    guarded_path = re.split(r"[?#;]", guarded_path, maxsplit=1)[0]
+    guarded_path = re.sub(r"/{2,}", "/", guarded_path)
+    if len(guarded_path) > 1:
+        guarded_path = guarded_path.rstrip("/")
+    if guarded_path in ("/lead/batch/transfer", "/account/batch/transfer",
+                        "/opportunity/batch/transfer", "/account/transfer"):
+        die(
+            "raw 转移负责人已禁用：后端不校验 owner，传成员行 id 会让记录谁都看不到。"
+            "请改用 cordys.py crm transfer <lead|account|opportunity> '{\"ids\":[...],\"owner\":\"<userId|姓名>\"}'"
+        )
+    if guarded_path in ("/custom-form/data/add", "/custom-form/data/update", "/custom-form/data/batch/update"):
+        die(
+            "raw 写自定义表单已禁用：请改用 cordys.py crm custom create|update <表单名> @-，"
+            "由 CLI 按实时表单翻译字段、补公式并读回合并（修改接口是全量覆盖）。"
+        )
+    if re.match(
+        r"^/custom-form/(data/delete/|data/batch/delete$|add$|update$|delete/|enable/|disable/|admin/set$"
+        r"|role/user/(add|remove)$|data/import(/pre-check)?$)",
+        guarded_path,
+    ):
+        die("CLI 不支持删除自定义表单数据、导入，也不支持设计表单（建表、改字段、启停、授权）；请在 Cordys 网页上操作。")
     if guarded_path in ("/lead/transform", "/lead/transition/account"):
         die(
             "raw 转化端点已禁用：裸端点会静默丢失商机字段。"
@@ -1143,7 +1207,11 @@ CRM 操作:
                                       覆盖JSON：顶层键覆盖请求体，moduleFields 按 fieldId 替换或追加
   订单创建外层只传 contractId 和可选公共默认字段；CLI 按产品类型+收入类型自动分组，同一业务产品可跨子表合并、名称模板不变、逐单计算公式并分摊调整金额，全部成功后回写合同拆单标记；见 sop/order-operations.md 的“创建订单 / 自动拆单”
   crm update <模块> <JSON|->        更新记录（JSON 须包含 id；- 或 @- 从 UTF-8 stdin 读取）
-  crm batch-update <模块> <JSON>    按字段批量更新（lead/account/opportunity/contact/contract/order）
+  crm batch-update <模块> <JSON>    按字段批量更新（lead/account/opportunity/contact/contract/order）；fieldId=owner 自动改走 transfer
+  crm transfer <lead|account|opportunity> <JSON>  批量转移负责人：{"ids":[...],"owner":"<userId|姓名>"}
+  crm custom forms | fields <表单> | page <表单> [关键词|JSON] | get <表单> <ID>  [--expand=关联字段]
+           page JSON 可带 all:true（取全量）、fields（只要这些列）、expand；未取全时 complete:false
+  crm custom create|update <表单> <JSON|-> [--dry-run]  自定义表单：现查表单和字段（不缓存），字段用中文标签
   crm upload [--check] <文件> [<文件>...]  上传临时附件，返回 file/size/tempId；--check 只做本地校验不联网
   create/update 的 JSON 可带 "attachments":{"附件字段标签":["文件路径"]}（update 可加 "attachmentMode":"replace"，默认 append）
   线索转化请使用 cordys_ext.sh transform（多步补全联系人、客户和商机字段）
@@ -1207,9 +1275,10 @@ CRM 操作:
   cordys crm approval todo pending ['{"current":1,"pageSize":30}']
   cordys crm approval todo pending '{"resourceType":"CONTRACT"}'
   cordys crm approval todo count
-  cordys crm approval action approve '{"resourceId":"xxx","remark":"同意"}'
-  cordys crm approval action reject '{"resourceId":"xxx","remark":"驳回原因"}'
-  cordys crm approval resource push '{"resourceId":"xxx"}'
+  cordys crm approval resource detail <resourceId>   先取任务四元组：instanceId=data.id，nodeId=data.currentNodeId，id=本人 APPROVING 任务 taskId
+  cordys crm approval action approve '{"instanceId":"…","nodeId":"…","id":"…","approverId":"<本人userId>","comment":"同意"}'
+  cordys crm approval action reject '{"instanceId":"…","nodeId":"…","id":"…","approverId":"<本人userId>","comment":"驳回原因"}'
+  cordys crm approval resource push '{"resourceId":"xxx","formKey":"contract"}'
   cordys crm approval resource detail RESOURCE_ID
   cordys crm approval flow list '{"current":1,"pageSize":30}'
   cordys crm acct-sub payment-record-stat ACCOUNT_ID
@@ -1406,6 +1475,16 @@ def handle_crm_command(args: list) -> None:
         module = rest_args[0]
         payload = rest_args[1] if len(rest_args) > 1 else ""
         print(crm_batch_update(module, payload))
+
+    elif sub_cmd == "transfer":
+        if not rest_args:
+            die("transfer 需要指定模块")
+        module = rest_args[0]
+        payload = read_payload_marker(rest_args[1] if len(rest_args) > 1 else "")
+        print(crm_transfer(module, payload))
+
+    elif sub_cmd == "custom":
+        crm_custom(rest_args)
 
     elif sub_cmd in ("transition", "transform"):
         die(

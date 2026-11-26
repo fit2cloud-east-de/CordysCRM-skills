@@ -18,6 +18,31 @@ class PayloadTransportError(ValueError):
     """The payload could not be decoded, parsed, or normalized."""
 
 
+# cordys.sh 的 api_write 在“后端明确拒绝”时返回的退出码（curl 自身不会用到）。
+WRITE_REJECTED_STATUS = 120
+
+
+def is_definitive_rejection(http_status, text) -> bool:
+    """HTTP 4xx 且响应体带明确的非成功业务码：后端已拒绝，记录肯定未写入。
+
+    典型是 100403 无权限、参数校验失败。5xx、超时、无响应体或非 JSON 仍属
+    “状态不明”（Cordys 偶发 500 但已落库），不能据此判失败。
+    """
+    try:
+        status = int(http_status)
+    except (TypeError, ValueError):
+        return False
+    if not 400 <= status < 500:
+        return False
+    try:
+        value = json.loads(text or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(value, dict) or value.get("code") in (None, ""):
+        return False
+    return str(value.get("code")) != "100200"
+
+
 FOLLOW_SOURCE_FIELDS = {
     "lead": "clueId",
     "account": "customerId",
@@ -70,14 +95,16 @@ def parse_json(raw: str, *, json_only=False, who="查询") -> dict:
     raw = (raw or "").lstrip("\ufeff").strip()
     if not raw:
         return {}
+    # 查询 payload 只能是 JSON 对象：只有 "{" 开头才按 JSON 严格报错；
+    # "[北京]某公司" 这类以方括号开头的关键词按 keyword 处理。
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
-        if json_only or raw.startswith(("{", "[")):
+        if json_only or raw.startswith("{"):
             raise PayloadTransportError(f"{who} JSON 解析失败: {exc}") from exc
         return {"keyword": raw}
     if not isinstance(value, dict):
-        if json_only or raw.startswith(("{", "[")):
+        if json_only or raw.startswith("{"):
             raise PayloadTransportError(f"{who} payload 顶层必须是 JSON 对象")
         return {"keyword": raw}
     return value

@@ -436,27 +436,20 @@ cordys.sh crm approval todo pending '{"current":1,"pageSize":30,"resourceType":"
 # 审批统计
 cordys.sh crm approval todo count
 
-# 同意审批
-cordys.sh crm approval action approve '{"resourceId":"xxx","remark":"同意"}'
-
-# 驳回
-cordys.sh crm approval action reject '{"resourceId":"xxx","remark":"金额不符，请修改后重新提交"}'
-
-# 退回（退回上一个节点）
-
-cordys.sh crm approval action back '{"resourceId":"xxx","backNodeId":"node1","remark":"请补充附件"}'
-
-# 加签
-cordys.sh crm approval action sign '{"resourceId":"xxx","signUserIds":["user123"],"remark":"需要法务审核"}'
-
-# 查看审批进度
+# 查看审批进度，并取任务四元组（instanceId=data.id，nodeId=data.currentNodeId，id=本人 APPROVING 任务 taskId）
 cordys.sh crm approval resource detail RESOURCE_ID
 
-# 提审
-cordys.sh crm approval resource push '{"resourceId":"xxx"}'
+# 同意 / 驳回
+cordys.sh crm approval action approve '{"instanceId":"…","nodeId":"…","id":"…","approverId":"<本人userId>","comment":"同意"}'
+cordys.sh crm approval action reject '{"instanceId":"…","nodeId":"…","id":"…","approverId":"<本人userId>","comment":"金额不符，请修改后重新提交"}'
 
-# 撤销审批
-cordys.sh crm approval resource revoke '{"resourceId":"xxx"}'
+# 退回 / 加签（四元组 + returnToNodeId / signApprover）
+cordys.sh crm approval action back '{"instanceId":"…","nodeId":"…","id":"…","approverId":"…","returnToNodeId":"<退回目标>","comment":"请补充附件"}'
+cordys.sh crm approval action sign '{"instanceId":"…","nodeId":"…","id":"…","approverId":"…","signApprover":["<userId>"],"comment":"需要法务审核"}'
+
+# 提审 / 撤销审批（formKey 必填：contract|quotation|invoice|order）
+cordys.sh crm approval resource push '{"resourceId":"xxx","formKey":"contract"}'
+cordys.sh crm approval resource revoke '{"resourceId":"xxx","formKey":"contract"}'
 
 # 查看审批流配置
 cordys.sh crm approval flow list '{"current":1,"pageSize":30}'
@@ -627,3 +620,20 @@ Cordys CRM 存在订单（Order）模块，L2C 链路可扩展为：
 | `POST /user/list` | 成员列表 | 顶层 `departmentIds` 只精确匹配，不自动包含子部门 |
 
 `crm members` 接受一个或多个父部门 ID，并在内部先读取组织树、展开为“本部门 + 全部子孙部门”、去重后再调用 `/user/list`。只有明确只查直属成员时才使用 `--exact-departments` 跳过递归。在职名单加 `--active --compact`；禁止顶层单数 `departmentId`、顶层 `enable` 或顶层 `status`。
+
+## 11. 自定义表单 API
+
+运行时入口是 `crm custom …`（`core/custom-form.md`），下表只供诊断。表单和字段随时会变，CLI 每次现查，不进 `sync`、没有 `references/forms`。
+
+| 端点 | 方法 | 用途 / 实测要点 |
+|---|---|---|
+| `/custom-form/list` | GET | 当前账号可见的表单：`id`、`name`、`enable`、`hasCreateDataPermission`；不同账号返回的表单不同 |
+| `/custom-form/option` | GET | 只有 `id`、`name` |
+| `/custom-form/get/{表单ID}` | GET | 表单定义：`fields` + `formProp`，结构同标准模块表单（`businessKey`、`DATA_SOURCE`、`X_ref_Y` 投影、公式）；没有可靠的更新时间 |
+| `/custom-form/data/page` | POST | 必带 `customFormId`；`keyword`、`combineSearch.conditions`（`name` 用字段 ID 或 businessKey）可用；**`viewId` 被忽略**（SELF/部门都返回全部）；**条件里的字段不存在时静默返回 0 条**；响应带 `optionMap`（选项、成员、数据源的 id→name）；条件 `{"name":"id","operator":"IN","value":[…]}` 可按记录 ID 批量取；`approvalStatus` 可作条件（`APPROVED`/`APPROVING`/`UNAPPROVED`/`REVOKED`/`PENDING`/`NONE`）；`pageSize` 超过 100 按 100 返回 |
+| `/custom-form/data/get/{记录ID}` | GET | 详情，含 `customFormId`、`moduleFields`、`attachmentMap`、`optionMap`、`approvalStatus`（系统字段，不在表单 `fields` 里） |
+| `/custom-form/data/add` | POST | `{customFormId, name, owner, moduleFields}`；`customFormId`、`name` 缺失返回 400 |
+| `/custom-form/data/update` | POST | `{id, customFormId, name, owner, moduleFields}`；**全量覆盖**：未传的 moduleFields 被清空；`name` 必填 |
+| `/field/source/custom-form-data` | POST | 数据源选择器，需 `customFormId`；CLI 改用 `data/page` 按名称匹配（写入要求完全一致；查询条件完全一致优先，否则按名称包含） |
+
+数据源字段的 `dataSourceType` 是目标表单 ID（纯数字）时，指向另一张自定义表单的记录。标准模块的 `/{module}/module/form` 字段名按 `Accept-Language` 返回（不带时为英文），`crm custom` 固定带 `zh-CN`。删除（`data/delete`、`data/batch/delete`）、批量修改、导入导出和表单设计接口（`add`/`update`/`delete`/`enable`/`disable`/`admin/set`/`role/*`）CLI 不支持，`raw` 写接口已禁用。

@@ -38,7 +38,7 @@ def create_entity(domain, access_key, secret_key, params=""):
         "lead": {"type": "CLUE", "form_path": "/lead/module/form", "api": "/lead/add"},
         "account": {"type": "ACCOUNT", "form_path": "/account/module/form", "api": "/account/add"},
         "opportunity": {"type": "OPPORTUNITY", "form_path": "/opportunity/module/form", "api": "/opportunity/add"},
-        "contact": {"type": "CONTACT", "form_path": "/module/form/config/contact", "api": "/account/contact/add"},
+        "contact": {"type": "CONTACT", "form_path": "/account/contact/module/form", "api": "/account/contact/add"},
     }
 
     TOP_LEVEL_BIZ_KEYS = {"name", "contact", "phone", "owner", "products",

@@ -412,7 +412,7 @@
           "type": "DATE_TIME"
         }
       },
-      "source": "/module/form/config/contact"
+      "source": "/account/contact/module/form"
     },
     "contract": {
       "fields": {
