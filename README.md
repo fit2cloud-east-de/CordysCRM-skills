@@ -10,7 +10,7 @@
 
 ---
 
-> 当前稳定版：`v1.2.12`（2026-10-31）。
+> 当前稳定版：`v1.2.13`（2026-11-26）。
 
 ## 同一个 CRM，不同的人看到不同的世界
 
@@ -133,7 +133,7 @@ flowchart LR
 |------|---------|------|
 | **角色** `role-engine` | 会话启动（唯一必载） | 身份识别、角色匹配、查询范围判定、身份缓存 |
 | **查询** `query-engine` | 任何列表/统计 | 查询生成顺序、表单同步、结果核验 |
-| **CLI 规范** `cli-spec` + 专题 | 构造命令 | 分页结构、意图→命令、模块推断；专题：条件、成员/部门、池、视图、全局搜索、审批、价格目录 |
+| **CLI 规范** `cli-spec` + 专题 | 构造命令 | 分页结构、意图→命令、模块推断；专题：条件、成员/部门、池、视图、全局搜索、审批、价格目录、自定义表单 |
 | **CLI 参考** `cli-reference` | 复杂筛选 | 字段类型→操作符速查、审批/写入端点 |
 | **输出** `output-engine` | 每次响应 | JSON → 人类可读、角色自适应格式化 |
 | **风险** `risk-engine` | 数据展示后 | 单模块异常 + 跨模块链断裂检测 |
@@ -201,6 +201,8 @@ flowchart LR
 | 部门展开 | `scripts/cordys.sh crm org ids [部门名称或ID]` | 按名称或 ID 获取部门及所有子部门 ID；不传部门时返回全部可见部门 |
 | 成员名单 | `scripts/cordys.sh crm members '<JSON>' --active --compact` | `departmentIds` 可只传父部门；CLI 默认递归全部子部门，`--exact-departments` 才只查直属 |
 | 字段同步 | `scripts/cordys_ext.sh sync` | 同步表单字段到 `references/forms/` |
+| 转移负责人 | `scripts/cordys.sh crm transfer <lead\|account\|opportunity> '<JSON>'` | 批量转移；负责人按姓名或 userId 先校验为在职成员，避免传错 ID 让记录谁都看不到 |
+| 自定义表单 | `scripts/cordys.sh crm custom forms/fields/page/get/create/update` | 合作协议、合作伙伴等管理员自建表的查、建、改；表单和字段每次现查不缓存，字段用中文名；关联字段可展开、按纯公司名筛选；审批状态可筛选；`all` 取全量，未取全时明确告知 |
 
 写入类动作遵循对应写入流程：新增跟进记录/计划可直接执行；更新已有跟进条目及其他修改操作必须先展示变更并等待用户确认。删除操作不提供。
 
@@ -311,10 +313,10 @@ rm -rf ~/.openclaw/workspace/skills/CordysCRM-skills
 
 ```bash
 # WorkBuddy 安装
-# 版本固定为 1.2.12；未经维护者明确授权，禁止修改版本号
+# 版本固定为 1.2.13；未经维护者明确授权，禁止修改版本号
 # 只打包 Git 跟踪的技能文件，产物固定写入仓库上级目录：
 python package_skill.py
-# → cordys-crm-v1.2.12.zip
+# → cordys-crm-v1.2.13.zip
 # zip 根目录为 cordys-crm-f2c/，不能包含 skills/ 外层、.env 或本地 Python 运行时
 ```
 
@@ -347,6 +349,7 @@ scripts/cordys.sh crm date-range 2026-07-01 2026-07-31
 scripts/cordys.sh crm acct-sub payment-record-stat ACCOUNT_ID
 scripts/cordys.sh crm contract-sub invoice-stat CONTRACT_ID
 scripts/cordys.sh crm org ids 苏皖线下团队
+scripts/cordys.sh crm custom page 合作协议 '{"all":true,"conditions":[{"field":"状态","operator":"IN","value":["已启用"]}],"fields":["合作伙伴名","授权结束日期"],"expand":["合作伙伴名"]}'
 scripts/cordys.sh crm members '{"departmentIds":["销售一部ID","销售二部ID","销售三部ID"]}' --active --compact
 printf '%s' '{"contractId":"合同ID","moduleFields":[]}' | scripts/cordys.sh crm create order @-
 
@@ -390,6 +393,7 @@ scripts/cordys_ext.sh loc 杭州
         │   ├── query-global-search.md  #    全局模糊搜索 vs 查重 vs 360
         │   ├── approval.md             #    审批
         │   ├── price-catalog.md        #    价格目录 / SKU
+        │   ├── custom-form.md          #    自定义表单（现查、不缓存）
         │   ├── cli-reference.md        # 📖 字段类型 → 操作符速查 + 端点
         │   ├── output-engine.md        # 🧾 JSON → 人类可读格式化
         │   ├── risk-engine.md          # ⚠️ 异常检测（单模块 + 跨模块链断裂）
