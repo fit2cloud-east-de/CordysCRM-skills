@@ -10,7 +10,7 @@
 
 ---
 
-> 当前稳定版：`v1.2.13`（2026-11-26）。
+> 当前稳定版：`v1.2.14`（2026-12-14）。
 
 ## 同一个 CRM，不同的人看到不同的世界
 
@@ -313,10 +313,10 @@ rm -rf ~/.openclaw/workspace/skills/CordysCRM-skills
 
 ```bash
 # WorkBuddy 安装
-# 版本固定为 1.2.13；未经维护者明确授权，禁止修改版本号
+# 版本固定为 1.2.14；未经维护者明确授权，禁止修改版本号
 # 只打包 Git 跟踪的技能文件，产物固定写入仓库上级目录：
 python package_skill.py
-# → cordys-crm-v1.2.13.zip
+# → cordys-crm-v1.2.14.zip
 # zip 根目录为 cordys-crm-f2c/，不能包含 skills/ 外层、.env 或本地 Python 运行时
 ```
 
