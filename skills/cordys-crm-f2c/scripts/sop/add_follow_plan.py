@@ -5,6 +5,7 @@ import unicodedata
 from urllib import request
 from urllib.error import HTTPError, URLError
 
+from add_follow_record import _decode_json_response
 from time_boundary import TimeBoundaryError, parse_datetime_ms
 
 
@@ -13,7 +14,7 @@ def add_follow_plan(domain, access_key, secret_key, params=""):
     Cordys CRM 写跟进计划工具 — 给已存在的线索/客户/商机排一条后续跟进计划。
 
     与跟进记录（add_follow_record）平行，但字段契约不同（均为实测）：
-      - 端点：POST /{module}/follow/plan/add（记录是 .../follow/record/add）
+      - 端点：POST /follow/plan/add（记录是 /follow/record/add；v1.10 起均为全局路径）
       - 必填：type + method（记录只必填 type）
       - 跟进方式字段名是 method（记录是 followMethod）
       - 计划时间字段名是 estimatedTime（记录是 followTime）
@@ -110,7 +111,8 @@ def add_follow_plan(domain, access_key, secret_key, params=""):
     else:
         estimated_time = int(time.time() * 1000)
 
-    add_api = f"/{module}/follow/plan/add"
+    # Cordys v1.10 起新增走全局路径，归属由请求体的 type + 资源 ID 决定。
+    add_api = "/follow/plan/add"
 
     # ── API helper（与 add_follow_record 同范式）──
     def api(method, path, data=None):
@@ -125,7 +127,7 @@ def add_follow_plan(domain, access_key, secret_key, params=""):
         req = request.Request(url, data=body, headers=headers, method=method.upper())
         try:
             with request.urlopen(req, timeout=20) as resp:
-                return json.loads(resp.read().decode(resp.headers.get_content_charset() or "utf-8"))
+                return _decode_json_response(resp)
         except HTTPError as e:
             try:
                 body = e.read().decode(e.headers.get_content_charset() or "utf-8")

@@ -8,6 +8,28 @@ from urllib.error import HTTPError, URLError
 from time_boundary import TimeBoundaryError, parse_datetime_ms
 
 
+def _decode_json_response(resp):
+    """把响应体解析成 JSON 对象；空内容或非 JSON 按失败返回，不抛异常。
+
+    Cordys 前面的网关对不存在的路径返回 HTTP 200 + 空内容（v1.10 起旧的
+    /{module}/follow/... 写入与详情路径就是这样），不能当成功处理。
+    """
+    raw = resp.read()
+    try:
+        parsed = json.loads(raw.decode(resp.headers.get_content_charset() or "utf-8"))
+    except (ValueError, LookupError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed
+    return {
+        "code": 0,
+        "message": (
+            f"接口返回空内容或非 JSON 对象（HTTP {getattr(resp, 'status', '?')}，{len(raw)} 字节）；"
+            "通常是该路径在当前 Cordys 版本不存在"
+        ),
+    }
+
+
 def add_follow_record(domain, access_key, secret_key, params=""):
     """
     Cordys CRM 写跟进记录工具 — 给已存在的线索/客户/商机写一条跟进记录。
@@ -73,7 +95,8 @@ def add_follow_record(domain, access_key, secret_key, params=""):
     elif raw_follow_time not in ("", None):
         return json.dumps({"error": "跟进时间格式无效；未创建跟进记录"}, ensure_ascii=False)
 
-    add_api = f"/{module}/follow/record/add"
+    # Cordys v1.10 起新增走全局路径，归属由请求体的 type + 资源 ID 决定。
+    add_api = "/follow/record/add"
 
     # ── API helper（与 create_entity 同范式）──
     def api(method, path, data=None):
@@ -88,7 +111,7 @@ def add_follow_record(domain, access_key, secret_key, params=""):
         req = request.Request(url, data=body, headers=headers, method=method.upper())
         try:
             with request.urlopen(req, timeout=20) as resp:
-                return json.loads(resp.read().decode(resp.headers.get_content_charset() or "utf-8"))
+                return _decode_json_response(resp)
         except HTTPError as e:
             try:
                 body = e.read().decode(e.headers.get_content_charset() or "utf-8")
@@ -407,7 +430,7 @@ def _update_follow_entry(kind, domain, access_key, secret_key, params=""):
         req = request.Request(url, data=body, headers=headers, method=method.upper())
         try:
             with request.urlopen(req, timeout=20) as resp:
-                return json.loads(resp.read().decode(resp.headers.get_content_charset() or "utf-8"))
+                return _decode_json_response(resp)
         except HTTPError as exc:
             try:
                 response_body = exc.read().decode(exc.headers.get_content_charset() or "utf-8")
@@ -428,8 +451,9 @@ def _update_follow_entry(kind, domain, access_key, secret_key, params=""):
             return response
         return None
 
-    detail_path = f"/{module}/follow/{kind}/get/{entry_id}"
-    update_path = f"/{module}/follow/{kind}/update"
+    # Cordys v1.10 起详情与更新走全局路径；旧的 /{module}/follow/... 已不存在。
+    detail_path = f"/follow/{kind}/get/{entry_id}"
+    update_path = f"/follow/{kind}/update"
     detail_response = api("GET", detail_path)
     detail = unwrap_detail(detail_response)
     if detail is None:
@@ -442,6 +466,17 @@ def _update_follow_entry(kind, domain, access_key, secret_key, params=""):
     if str(detail.get("id") or "") != entry_id:
         return json.dumps({
             "error": f"{entry_name}详情 ID 与目标 ID 不一致；未执行更新",
+            "notUpdated": True,
+        }, ensure_ascii=False)
+    # 路径不再带 module，后端不会替我们校验归属：module 与条目类型对不上时拒绝更新。
+    expected_type = {"lead": "CLUE", "account": "CUSTOMER", "opportunity": "CUSTOMER"}[module]
+    detail_type = str(detail.get("type") or "").strip()
+    if detail_type and detail_type != expected_type:
+        return json.dumps({
+            "error": (
+                f"module={module} 与该{entry_name}的类型 {detail_type} 不一致，"
+                "可能拿错了条目 ID；未执行更新"
+            ),
             "notUpdated": True,
         }, ensure_ascii=False)
 

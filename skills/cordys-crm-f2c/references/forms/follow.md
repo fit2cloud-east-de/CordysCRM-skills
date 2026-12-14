@@ -3,12 +3,14 @@
 ## 新增与更新端点
 
 ```
-POST /{module}/follow/record/add
-GET  /{module}/follow/record/get/{id}
-POST /{module}/follow/record/update
+POST /follow/record/add
+GET  /follow/record/get/{id}
+POST /follow/record/update
 ```
 
-module 取值：`lead`（线索）、`account`（客户）、`opportunity`（商机）
+Cordys v1.10 起这三个接口都是全局路径，旧的 `/{module}/follow/record/...` 已不存在（网关返回 HTTP 200 + 空内容）。归属由请求体的 `type` + 资源 ID 决定。
+
+命令参数 `module` 仍必传，取值：`lead`（线索）、`account`（客户）、`opportunity`（商机）。新增时用来确定 `type` 和资源 ID 字段；更新时用来核对条目类型，对不上会拒绝提交。
 
 > 跟进表单全局接口：`GET /follow/record/module/form`
 > 列表查询走全局 `/follow/record/page`；按资源筛选时使用本文件查询字段表中的 `clueId` / `customerId` / `opportunityId` condition，详见 `references/crm-api.md`。

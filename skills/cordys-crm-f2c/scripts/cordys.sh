@@ -541,6 +541,14 @@ normalize_date_payload() {
     "$module" "$QUERY_SCHEMA"
 }
 
+# update：下拉/单选/多选按“该字段自己的”选项把中文标签换成 ID，非法值本地拦截。
+# 成功时在 stdout 输出新的调用方 JSON 临时文件路径；form_file 为空则用本地快照。
+normalize_option_payload() {
+  local module="$1" caller_file="$2" existing_file="$3" form_file="${4:-}"
+  "${PYTHON_CMD[@]}" "${SOP_DIR}/payload_io.py" normalize-options \
+    "$module" "$QUERY_SCHEMA" "$caller_file" "$existing_file" "$form_file"
+}
+
 # ── API 封装（Header Key 鉴权）────────────────────────────────────────
 json_body_file() {
   local raw="${1:-}"
@@ -925,7 +933,8 @@ crm_follow_get() {
     die "follow-get ${kind} 的模块必须为 lead/account/opportunity"
   [[ "${id}" =~ ^[0-9]+$ ]] || die "follow-get ${kind} 需要合法的数字 ID"
   query_sync_if_needed
-  api GET "${crm_base}/${module}/follow/${kind}/get/${id}"
+  # Cordys v1.10 起详情走全局路径；module 仍必传，只用于核对调用方意图，不进 URL。
+  api GET "${crm_base}/follow/${kind}/get/${id}"
 }
 
 # ── 写入操作（创建/更新/转化）─────────────────────────────────────────
@@ -1292,6 +1301,33 @@ print((d or {}).get("id","") if isinstance(d,dict) else "")')
         cleanup_temp_file "$existing_file"
         die "获取 ${module} 表单配置失败"
       }
+  fi
+  # 下拉/单选/多选：中文标签换成该字段自己的选项 ID（子表每列各算各的），
+  # 非法值在这里拦下，不发写请求。记录里已保存的旧值原样回传时放行。
+  if [[ -f "${SOP_DIR}/payload_io.py" && -f "$QUERY_SCHEMA" ]]; then
+    local option_file="" option_form_file=""
+    if [[ -n "$form_file" ]]; then
+      option_file=$(normalize_option_payload "$module" "$caller_file" "$existing_file" "$form_file") ||
+        option_file=""
+    elif ! option_file=$(normalize_option_payload "$module" "$caller_file" "$existing_file" "" 2>/dev/null); then
+      # 无子表模块先按本地快照核对；快照可能落后于后台刚改的选项，失败时取实时表单再核对一次。
+      option_file=""
+      option_form_file=$(api GET "${crm_base}/${api_module}/module/form" 2>/dev/null |
+        json_stdin_file "${module} 表单配置响应" 2>/dev/null) || option_form_file=""
+      # 实时表单取不到时退回本地快照再跑一遍，把校验错误打印出来。
+      option_file=$(normalize_option_payload "$module" "$caller_file" "$existing_file" "$option_form_file") ||
+        option_file=""
+      cleanup_temp_file "$option_form_file"
+    fi
+    if [[ -z "$option_file" ]]; then
+      cleanup_temp_file "$caller_file"
+      cleanup_temp_file "$existing_file"
+      cleanup_temp_file "$form_file"
+      cleanup_temp_file "$plan_file"
+      die "选项字段校验失败，未发送写请求"
+    fi
+    cleanup_temp_file "$caller_file"
+    caller_file="$option_file"
   fi
   body_file=$(merge_update_payload "$existing_file" "$caller_file" "$form_file") || {
     cleanup_temp_file "$caller_file"

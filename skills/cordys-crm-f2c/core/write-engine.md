@@ -368,6 +368,7 @@ printf '%s' '{"id":"<记录ID>","attachments":{"报价文件":["C:/.../quote-xx.
 > **报价单更新**还必须保留 `approvalStatus` 及创建必填字段；脚本会从 `/opportunity/quotation/get/{id}` 读回并合并，禁止绕过脚本按 PATCH 只提交局部对象。
 > **所有子表模块更新**（当前为合同、发票、报价单、订单）都附加当前 `moduleFormConfigDTO`。脚本根据同步后的 schema 识别子表，额外读取 `/{module}/module/form`，把其 `data.fields + data.formProp` 自动附加到请求；调用方不得手抄或省略。详情、表单和最终 body 均用 UTF-8 临时文件传输，避免 Windows 命令行长度上限。
 > **子表例外**：外层仍只传目标父 `moduleFields`，但该父字段的 `fieldValue` 必须是读回后的完整行数组。每行保留 `id` 和所有未修改子字段，只覆盖目标子字段；不得只提交两个子字段，也不得为了保全一个子表手工复制合同/订单全部顶层 `moduleFields`。
+> **下拉/单选/多选可直接传中文标签（推荐）**：`crm update` 会按**该字段自己的**选项（含子表的每一列）把标签换成选项 ID；已是合法 ID 的值原样保留。值既不是该字段的标签也不是它的 ID 时，CLI 本地报错并列出「标签=ID」，**不会发送写请求**。同名字段在不同子表里选项 ID 不同，例如订单「其他」子表的购买方式「信创一体机」与订阅/授权等价格目录带出子表的 ID 不同，不能混用；直接传「信创一体机」最稳妥。传标签还能避免长数字 ID 被外部脱敏替换成 `[BANK_CARD]` 之类的占位符。`*_ref_*` 带出列后端不保存，CLI 也不改写。记录里已保存的旧值（如选项后来被停用）原样回传时放行，所以子表整行回传不会被旧值卡住；无子表模块先按本地快照核对，对不上时自动取一次实时表单复核，避免快照落后误拦。`cordys.sh` 与 `cordys.py` 行为一致。
 
 ### 3.1 流程
 
@@ -685,7 +686,7 @@ cordys_ext.sh pool batch-to-pool lead "id1,id2,id3"
 - 只能使用 `cordys_ext.sh follow` / `follow-plan` / `follow-update` / `follow-plan-update`，禁止 curl、裸 Python 或其他等效入口。
 - 字段定义分别读取 `references/forms/follow.md`、`references/forms/follow-plan.md`；两套字段和方式选项不得混用。
 - `follow-plan` 返回 `code:100200` 后禁止再次执行新增命令纠错；必须保留计划 ID、先查证并向用户说明，任何清理或后续纠错按用户确认执行。
-- 跟进更新接口要求完整必填请求体，不是 PATCH；更新命令会先读 `/{module}/follow/{record|plan}/get/{id}`，保留未修改字段后只提交一次。失败时依据回读结果处理：`verifiedAfterFailure:true` 视为成功，`retryAllowed:false` 禁止自动重试。
+- 跟进更新接口要求完整必填请求体，不是 PATCH；更新命令会先读全局 `/follow/{record|plan}/get/{id}`（v1.10 起不带模块前缀），保留未修改字段后只提交一次。失败时依据回读结果处理：`verifiedAfterFailure:true` 视为成功，`retryAllowed:false` 禁止自动重试。
 
 ---
 

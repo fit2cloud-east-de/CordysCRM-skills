@@ -296,7 +296,7 @@ DYNAMICS 的常量表（TODAY / WEEK / MONTH / LAST_SEVEN …）和"早于 N 天
 
 ### 5.3 更新端点
 
-> **update 只传要改的字段即可**：`crm update` 内置读回合并（先 GET 现有记录再覆盖提交），其余字段自动保全，无需手动查回全部 moduleFields。详见 `core/write-engine.md §3`。
+> **update 只传要改的字段即可**：`crm update` 内置读回合并（先 GET 现有记录再覆盖提交），其余字段自动保全，无需手动查回全部 moduleFields。下拉/单选/多选（含子表列）可直接传中文标签，CLI 按该字段自己的选项转成 ID，非法值本地拦截、不发写请求。详见 `core/write-engine.md §3`。
 > 合同、发票、报价单、订单等子表模块的 update 同样自动附加当前 `moduleFormConfigDTO`，调用方不得手抄。
 
 | 端点 | 方法 | 对应 CLI | 说明 |

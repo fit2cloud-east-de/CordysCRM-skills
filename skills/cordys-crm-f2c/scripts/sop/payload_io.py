@@ -2365,6 +2365,218 @@ def normalize_date_fields(body: dict, module: str, schema_path: str | os.PathLik
     return body
 
 
+OPTION_FIELD_TYPES = {"SELECT", "RADIO"}
+MULTI_OPTION_FIELD_TYPES = {"SELECT_MULTIPLE", "CHECKBOX"}
+
+
+def _option_field_spec(field: dict) -> dict:
+    """Normalize one live-form or local-schema field into a small spec."""
+    options = field.get("options")
+    pairs = None
+    if isinstance(options, list):
+        pairs = []
+        for option in options:
+            if not isinstance(option, dict):
+                continue
+            label = option.get("label")
+            if label is None:
+                label = option.get("name")
+            value = option.get("value")
+            if value is None:
+                value = option.get("id")
+            if label is not None and value is not None:
+                pairs.append((str(label), str(value)))
+        # 空列表表示快照/表单里没带选项（如 approvalStatus），不是“任何值都非法”。
+        pairs = pairs or None
+    return {
+        "label": str(field.get("name") or field.get("label") or _form_field_id(field)),
+        "type": str(field.get("type") or ""),
+        "options": pairs,
+        "derived": bool(field.get("resourceFieldId")),
+        "businessKey": str(field.get("businessKey") or ""),
+    }
+
+
+def _option_field_index(
+    module: str,
+    schema_path: str | os.PathLike,
+    form_config: dict | None,
+) -> dict[str, dict]:
+    """fieldId -> spec; SUB_* parents carry ``sub`` keyed by row key.
+
+    The live ``module/form`` config wins when available; otherwise the local
+    schema snapshot is used.  Sub-table row keys follow the backend: a child
+    with ``businessKey`` is stored under that key, otherwise under its id.
+    """
+    raw_fields: list[dict] = []
+    if isinstance(form_config, dict) and isinstance(form_config.get("fields"), list):
+        raw_fields = [f for f in form_config["fields"] if isinstance(f, dict)]
+    else:
+        schema_module = "contact" if module == "account/contact" else module
+        module_schema = _load_schema_modules(schema_path).get(schema_module)
+        fields = module_schema.get("fields") if isinstance(module_schema, dict) else None
+        if isinstance(fields, dict):
+            for field_id, field in fields.items():
+                if isinstance(field, dict):
+                    raw_fields.append({"fieldId": field_id, **field})
+    index: dict[str, dict] = {}
+    for field in raw_fields:
+        field_id = _form_field_id(field)
+        if not field_id:
+            continue
+        spec = _option_field_spec(field)
+        children = _form_child_fields(field)
+        if children:
+            sub = {}
+            for child in children:
+                child_spec = _option_field_spec(child)
+                key = child_spec["businessKey"] or _form_field_id(child)
+                if key:
+                    sub[key] = child_spec
+            spec["sub"] = sub
+        index[field_id] = spec
+    return index
+
+
+def _flat_option_strings(value) -> set[str]:
+    if value is None or isinstance(value, (dict, bool)):
+        return set()
+    if isinstance(value, list):
+        return {str(item).strip() for item in value if not isinstance(item, (dict, list))}
+    return {str(value).strip()}
+
+
+def _existing_option_values(existing: dict | None) -> tuple[dict, dict]:
+    """Values the record already stores, per top-level field and per sub-table column.
+
+    A value the caller sends back unchanged must not be rejected just because
+    its option was later disabled or removed from the form: sub-table updates
+    have to resubmit every existing row.
+    """
+    top: dict[str, set[str]] = {}
+    sub: dict[str, dict[str, set[str]]] = {}
+    items = existing.get("moduleFields") if isinstance(existing, dict) else None
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        field_id = str(item.get("fieldId") or "")
+        value = item.get("fieldValue")
+        if isinstance(value, list) and any(isinstance(row, dict) for row in value):
+            columns = sub.setdefault(field_id, {})
+            for row in value:
+                if isinstance(row, dict):
+                    for key, cell in row.items():
+                        columns.setdefault(str(key), set()).update(_flat_option_strings(cell))
+        else:
+            top.setdefault(field_id, set()).update(_flat_option_strings(value))
+    return top, sub
+
+
+def _normalize_option_value(spec: dict, value, context: str, keep=frozenset()):
+    """Map an option label to its id for this exact field; reject unknowns.
+
+    ``keep`` holds the values this field already stores on the record; they
+    pass through unchanged.
+    """
+    field_type = spec["type"]
+    if spec["derived"] or spec["options"] is None:
+        return value
+    if field_type not in OPTION_FIELD_TYPES | MULTI_OPTION_FIELD_TYPES:
+        return value
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return value
+    label_to_value = {}
+    for label, option_value in spec["options"]:
+        label_to_value.setdefault(label, option_value)
+    values = {option_value for _, option_value in spec["options"]}
+
+    def one(item):
+        text = str(item).strip()
+        if text in values:
+            return text
+        if text in label_to_value:
+            return label_to_value[text]
+        if text in keep:
+            return item
+        allowed = "、".join(
+            f"{label}={option_value}" for label, option_value in spec["options"]
+        ) or "（该字段当前没有可选项）"
+        raise PayloadTransportError(
+            f"{context}的值无效：{text}；该字段允许（标签=ID）：{allowed}。"
+            "可直接传中文标签；未发送写请求"
+        )
+
+    if field_type in MULTI_OPTION_FIELD_TYPES:
+        if value == []:
+            return value
+        items = value if isinstance(value, list) else [value]
+        return [one(item) for item in items]
+    if isinstance(value, (list, dict, bool)):
+        raise PayloadTransportError(f"{context}必须是单个选项；未发送写请求")
+    return one(value)
+
+
+def normalize_option_fields(
+    body: dict,
+    module: str,
+    schema_path: str | os.PathLike,
+    form_config: dict | None = None,
+    existing: dict | None = None,
+) -> dict:
+    """In place: SELECT/RADIO/多选 values in ``moduleFields`` and sub-table rows.
+
+    Each value is resolved against the options of *its own* field (sub-tables
+    with same-named columns have different option ids), so callers may pass
+    the Chinese label.  Values that are neither a label nor an id of that
+    field fail locally instead of returning the backend's generic 100002.
+    Derived ``*_ref_*`` columns are left untouched: the backend ignores them.
+
+    ``existing`` is the record's current detail (``data`` of ``/get/{id}``):
+    values it already stores for the same field pass through unchanged.  The
+    body is only modified when every value resolves, so a caller may retry
+    with a fresher ``form_config`` after a failure.
+    """
+    if not isinstance(body, dict):
+        return body
+    items = body.get("moduleFields")
+    if not isinstance(items, list) or not items:
+        return body
+    index = _option_field_index(module, schema_path, form_config)
+    keep_top, keep_sub = _existing_option_values(existing)
+    resolved = deepcopy(items)
+    for item in resolved:
+        if not isinstance(item, dict):
+            continue
+        field_id = str(item.get("fieldId") or "")
+        spec = index.get(field_id)
+        if spec is None or "fieldValue" not in item:
+            continue
+        value = item.get("fieldValue")
+        if "sub" in spec:
+            if not isinstance(value, list):
+                continue
+            keep_columns = keep_sub.get(field_id, {})
+            for row_index, row in enumerate(value, start=1):
+                if not isinstance(row, dict):
+                    continue
+                for key, cell in list(row.items()):
+                    child = spec["sub"].get(str(key))
+                    if child is None:
+                        continue
+                    row[key] = _normalize_option_value(
+                        child,
+                        cell,
+                        f"子表 {spec['label']} 第 {row_index} 行字段 {child['label']}",
+                        keep_columns.get(str(key), frozenset()),
+                    )
+            continue
+        item["fieldValue"] = _normalize_option_value(
+            spec, value, f"字段 {spec['label']}", keep_top.get(field_id, frozenset())
+        )
+    body["moduleFields"] = resolved
+    return body
+
+
 def prepare_create_payload(
     raw: str,
     module: str,
@@ -2719,6 +2931,38 @@ def _normalize_dates_cli(args):
     print(write_temp_json(body), flush=True)
 
 
+def _normalize_options_cli(args):
+    if len(args) != 5:
+        raise PayloadTransportError(
+            "用法: payload_io.py normalize-options <module> <schema> "
+            "<caller-file> <existing-response-file> <form-response-file|''>"
+        )
+    module, schema_path, caller_path, existing_path, form_path = args
+
+    def load(path, who):
+        try:
+            return Path(path).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise PayloadTransportError(f"读取{who}失败: {exc}") from exc
+
+    body = parse_json(load(caller_path, "调用方更新 JSON"), json_only=True, who=f"{module} 写入")
+    try:
+        existing_wrap = json.loads(load(existing_path, "现有记录响应"))
+    except json.JSONDecodeError:
+        existing_wrap = None
+    # 现有记录是否有效由后面的读回合并判断，这里只取它已保存的值做放行。
+    existing = existing_wrap.get("data") if isinstance(existing_wrap, dict) else None
+    form_config = None
+    if form_path:
+        try:
+            form_config = extract_form_config(load(form_path, f"{module} 表单配置"), module)
+        except PayloadTransportError:
+            # 表单响应不可用时退回本地快照；子表模块的表单完整性由读回合并把关。
+            form_config = None
+    normalize_option_fields(body, module, schema_path, form_config, existing)
+    print(write_temp_json(body), flush=True)
+
+
 def _merge_create_overrides_cli(args):
     if len(args) != 1:
         raise PayloadTransportError(
@@ -2784,6 +3028,8 @@ def main(argv=None):
             _prepare_create_cli(args[1:])
         elif args and args[0] == "normalize-dates":
             _normalize_dates_cli(args[1:])
+        elif args and args[0] == "normalize-options":
+            _normalize_options_cli(args[1:])
         elif args and args[0] == "merge-create-overrides":
             _merge_create_overrides_cli(args[1:])
         elif args and args[0] == "validate-pool-scope":

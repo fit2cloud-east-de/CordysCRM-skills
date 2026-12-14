@@ -130,7 +130,7 @@ cordys_ext.sh follow-update '{"module":"lead","id":"<跟进记录ID>","跟进内
 cordys_ext.sh follow-plan-update '{"module":"account","id":"<跟进计划ID>","计划时间":"2026-08-10 10:00","跟进方式":"电话"}'
 ```
 
-- JSON 只写用户确认要修改的字段，但 `module` 与跟进条目 `id` 必填。命令会再次读取 `/{module}/follow/{record|plan}/get/{id}`，保留所有未修改字段，再提交后端要求的完整请求体。
+- JSON 只写用户确认要修改的字段，但 `module` 与跟进条目 `id` 必填。命令会再次读取全局 `/follow/{record|plan}/get/{id}`，并核对 `module` 与条目类型一致，保留所有未修改字段，再提交后端要求的完整请求体。
 - 记录字段固定为 `followTime` / `followMethod`；计划字段固定为 `estimatedTime` / `method`。中文标签和业务时间由脚本按对应表单、UTC+8 转换，不得交叉复用选项 ID。
 - 每个更新命令最多 POST 一次。返回 `code:100200` 为成功；`noOp:true` 表示目标值本来就一致且没有提交写请求；`verifiedAfterFailure:true` 表示更新响应异常但回读确认已生效，同样视为成功。
 - 返回 `retryAllowed:false` 时表示写入状态未被回读确认，必须展示错误并停止；禁止自动重试，后续操作由用户决定。

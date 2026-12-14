@@ -170,14 +170,14 @@ POST /field/source/ref-detail
 | --- | --- | --- |
 | `POST` | `/follow/plan/page` | 全局分页查询跟进计划。body 使用标准分页结构，额外必填 `status`；结构化 CLI 未传时自动补 `ALL`。|
 | `POST` | `/follow/record/page` | 全局分页查询跟进记录。body 使用标准分页结构，可按 `keyword`、`viewId` 或 `combineSearch.conditions` 筛选。|
-| `GET` | `/{module}/follow/plan/get/{id}` | 获取单条跟进计划详情。走 `cordys.sh crm follow-get plan`，其中 `id` 是计划 ID。|
-| `GET` | `/{module}/follow/record/get/{id}` | 获取单条跟进记录详情。走 `cordys.sh crm follow-get record`，其中 `id` 是记录 ID。|
-| `POST` | `/{module}/follow/plan/add` | 新增跟进计划（后续要做的跟进）。走 `cordys_ext.sh follow-plan`。必填 `type`+`method`；字段见 `references/forms/follow-plan.md`。|
-| `POST` | `/{module}/follow/record/add` | 新增跟进记录（已发生的跟进）。走 `cordys_ext.sh follow`。必填 `type`；字段见 `references/forms/follow.md`。|
-| `POST` | `/{module}/follow/plan/update` | 更新跟进计划。走 `cordys_ext.sh follow-plan-update`；完整请求体必填 `id`、`content`、`method`、`owner`、`type`。|
-| `POST` | `/{module}/follow/record/update` | 更新跟进记录。走 `cordys_ext.sh follow-update`；完整请求体必填 `id`、`content`、`followMethod`、`owner`、`type`。|
+| `GET` | `/follow/plan/get/{id}` | 获取单条跟进计划详情。走 `cordys.sh crm follow-get plan`，其中 `id` 是计划 ID。|
+| `GET` | `/follow/record/get/{id}` | 获取单条跟进记录详情。走 `cordys.sh crm follow-get record`，其中 `id` 是记录 ID。|
+| `POST` | `/follow/plan/add` | 新增跟进计划（后续要做的跟进）。走 `cordys_ext.sh follow-plan`。必填 `type`+`method`；字段见 `references/forms/follow-plan.md`。|
+| `POST` | `/follow/record/add` | 新增跟进记录（已发生的跟进）。走 `cordys_ext.sh follow`。必填 `type`；字段见 `references/forms/follow.md`。|
+| `POST` | `/follow/plan/update` | 更新跟进计划。走 `cordys_ext.sh follow-plan-update`；完整请求体必填 `id`、`content`、`method`、`owner`、`type`。|
+| `POST` | `/follow/record/update` | 更新跟进记录。走 `cordys_ext.sh follow-update`；完整请求体必填 `id`、`content`、`followMethod`、`owner`、`type`。|
 
-> **列表与详情/写入的路由不同**：列表固定走全局 `/follow/{plan|record}/page`，不带父模块前缀；现有详情、新增和更新命令仍走 `/{module}/follow/{plan|record}/...`，其中 `module` 为 `lead`、`account` 或 `opportunity`。禁止把两套路由互换。
+> **跟进接口全部走全局路径（Cordys v1.10 起）**：列表、详情、新增、更新都是 `/follow/{plan|record}/...`，不带父模块前缀；归属由请求体里的 `type` + `clueId` / `customerId` / `opportunityId` 决定。旧的 `/{module}/follow/{plan|record}/get|add|update` 已不存在，网关对它们返回 HTTP 200 + 空内容，不代表成功。命令参数里的 `module`（`lead` / `account` / `opportunity`）仍必传：新增时用来确定 `type` 和资源 ID 字段，更新时用来核对条目类型，对不上会拒绝提交。
 
 全局分页请求不使用顶层 `sourceId`。按某条业务资源定位时，在 `combineSearch.conditions` 中使用真实数据源字段：线索用 `clueId`、客户用 `customerId`、商机用 `opportunityId`，统一采用 `type:"DATA_SOURCE"`、`operator:"IN"`、`value:["<资源ID>"]`。这些字段放在 payload 顶层会被后端忽略，CLI 会在联网前拦截。
 
@@ -290,7 +290,7 @@ cordys.sh crm follow-get plan account '<跟进计划ID>'
 ```bash
 cordys_ext.sh follow-plan '{"module":"lead","clueId":"398984062159048704","content":"下周电话回访采购进度","跟进方式":"电话","计划时间":"2026-07-15 10:00"}'
 ```
-> ⚠️ 新增走 `/{module}/follow/plan/add`（带 module 前缀），字段用**存储态名**（`type`/`clueId`/`estimatedTime`/`method`/`content`），**不是**表单 `/follow/plan/module/form` 暴露的 `planXxx` 键。必填 `type`+`method`。计划的方式选项 ID 与记录不同，详见 `references/forms/follow-plan.md`。
+> ⚠️ 新增走全局 `/follow/plan/add`，字段用**存储态名**（`type`/`clueId`/`estimatedTime`/`method`/`content`），**不是**表单 `/follow/plan/module/form` 暴露的 `planXxx` 键。必填 `type`+`method`。计划的方式选项 ID 与记录不同，详见 `references/forms/follow-plan.md`。
 
 跟进记录/计划**更新**（先用上方 `follow-get` 获取详情并向用户确认）：
 ```bash

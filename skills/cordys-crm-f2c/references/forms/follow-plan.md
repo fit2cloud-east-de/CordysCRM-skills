@@ -5,12 +5,14 @@
 ## 新增与更新端点
 
 ```
-POST /{module}/follow/plan/add
-GET  /{module}/follow/plan/get/{id}
-POST /{module}/follow/plan/update
+POST /follow/plan/add
+GET  /follow/plan/get/{id}
+POST /follow/plan/update
 ```
 
-module 取值：`lead`（线索）、`account`（客户）、`opportunity`（商机）
+Cordys v1.10 起这三个接口都是全局路径，旧的 `/{module}/follow/plan/...` 已不存在（网关返回 HTTP 200 + 空内容）。归属由请求体的 `type` + 资源 ID 决定。
+
+命令参数 `module` 仍必传，取值：`lead`（线索）、`account`（客户）、`opportunity`（商机）。新增时用来确定 `type` 和资源 ID 字段；更新时用来核对条目类型，对不上会拒绝提交。
 
 > 跟进计划表单全局接口：`GET /follow/plan/module/form`
 > 列表查询走全局 `/follow/plan/page`；按资源筛选时使用本文件查询字段表中的 `clueId` / `customerId` / `opportunityId` condition，详见 `references/crm-api.md`。
@@ -139,8 +141,8 @@ module 取值：`lead`（线索）、`account`（客户）、`opportunity`（商
 
 | | 跟进计划（本文件） | 跟进记录（follow.md） |
 |---|---|---|
-| 新增端点 | `/{module}/follow/plan/add` | `/{module}/follow/record/add` |
-| 更新端点 | `/{module}/follow/plan/update` | `/{module}/follow/record/update` |
+| 新增端点 | `/follow/plan/add` | `/follow/record/add` |
+| 更新端点 | `/follow/plan/update` | `/follow/record/update` |
 | 新增必填 | `type` + `method` | `type` |
 | 更新必填 | `id` + `content` + `method` + `owner` + `type` | `id` + `content` + `followMethod` + `owner` + `type` |
 | 时间字段 | `estimatedTime` | `followTime` |

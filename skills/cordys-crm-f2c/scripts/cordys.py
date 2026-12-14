@@ -57,6 +57,7 @@ from payload_io import (  # noqa: E402
     module_has_subforms,
     normalize_date_fields,
     normalize_follow,
+    normalize_option_fields,
     order_contract_id,
     order_split_enabled,
     prepare_create_payload,
@@ -493,7 +494,8 @@ def crm_follow_get(kind: str, module: str, entry_id: str) -> str:
         die(f"follow-get {kind} 的模块必须为 lead/account/opportunity")
     if not str(entry_id).isdigit():
         die(f"follow-get {kind} 需要合法的数字 ID")
-    return api("GET", f"{CORDYS_CRM_DOMAIN}/{module}/follow/{kind}/get/{entry_id}")
+    # Cordys v1.10 起详情走全局路径；module 仍必传，只用于核对调用方意图，不进 URL。
+    return api("GET", f"{CORDYS_CRM_DOMAIN}/follow/{kind}/get/{entry_id}")
 
 
 # ── 审批相关 ──────────────────────────────────────────────────────────
@@ -1001,6 +1003,30 @@ def crm_update(module: str, payload: str = "") -> str:
         die(str(exc))
     if needs_form_config:
         form_config = api("GET", f"{CORDYS_CRM_DOMAIN}/{api_module}/module/form")
+    # 下拉/单选/多选：按“该字段自己的”选项把中文标签换成 ID，非法值本地拦截。
+    # 同名字段在不同子表里选项 ID 不同（如订单「其他」子表的购买方式）。
+    # 记录里已保存的旧值原样回传时放行（选项可能已停用）。
+    try:
+        existing_data = json.loads(existing).get("data")
+    except (json.JSONDecodeError, AttributeError):
+        existing_data = None  # 现有记录是否有效由下面的读回合并判断
+    try:
+        live_form = extract_form_config(form_config, module) if form_config else None
+        try:
+            normalize_option_fields(caller, module, FIELD_SCHEMA, live_form, existing_data)
+        except PayloadTransportError as snapshot_error:
+            if live_form is not None:
+                raise
+            # 无子表模块用的是本地快照，可能落后于后台刚改的选项：取实时表单再核对一次。
+            try:
+                live_form = extract_form_config(
+                    api("GET", f"{CORDYS_CRM_DOMAIN}/{api_module}/module/form"), module
+                )
+            except PayloadTransportError:
+                raise snapshot_error from None
+            normalize_option_fields(caller, module, FIELD_SCHEMA, live_form, existing_data)
+    except PayloadTransportError as exc:
+        die(f"{exc}")
     body = merge_update_body(existing, caller, form_config)
     if module == "opportunity/quotation":
         # 名称保持为表单公式结果（工商抬头名称 + 现有报价编号），不接受自由改名。
