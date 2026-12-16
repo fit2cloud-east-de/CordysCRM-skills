@@ -6,7 +6,7 @@ description: |
 license: MIT
 metadata:
   author: ziliang-wan, yyykinghh
-  version: "1.2.14"
+  version: "1.2.13"
 ---
 
 # Cordys CRM 助手

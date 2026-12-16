@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NoReturn
 
 
-LOCKED_VERSION = "1.2.14"
+LOCKED_VERSION = "1.2.13"
 SKILL_PREFIX = "skills/cordys-crm-f2c/"
 ARCHIVE_ROOT = "cordys-crm-f2c/"
 
